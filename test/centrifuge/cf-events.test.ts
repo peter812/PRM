@@ -35,7 +35,9 @@ describe("cf-events", () => {
     const rows = await db.select().from(events).where(eq(events.type, CF_EVENT_TYPES.alert));
     expect(rows).toHaveLength(1);
     expect(rows[0].title).toBe(alert.title);
-    expect(rows[0].subTitle).toBe("warning");
+    expect(rows[0].category).toBe("application");
+    expect(rows[0].severity).toBe("warning");
+    expect(rows[0].subTitle).toBeNull(); // the alert has no body
   });
 
   it("sync failure under 1 h raises nothing", async () => {

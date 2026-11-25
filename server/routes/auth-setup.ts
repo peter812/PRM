@@ -1,5 +1,6 @@
 // Generated route module - auth-setup.ts
 import type { Express } from "express";
+import { SMS_SETTING_KEYS, sendSms } from "../sms";
 import { createServer, type Server } from "http";
 import { storage } from "../storage";
 import { describePhotoInBackground } from "../ai/describe";
@@ -1677,6 +1678,7 @@ export function registerRoutes(app: Express) {
           "google_maps_api_key",
           "google_maps_map_id",
           "carto_api_key",
+          ...Object.values(SMS_SETTING_KEYS),
         ];
         const settings: Record<string, string | null> = {};
         for (const key of keys) {
@@ -1701,6 +1703,15 @@ export function registerRoutes(app: Express) {
       } catch (error) {
         console.error("Error saving setting:", error);
         res.status(500).json({ error: "Failed to save setting" });
+      }
+    });
+
+    app.post("/api/sms/test", requireAuth, async (_req, res) => {
+      try {
+        await sendSms("PRM - test message");
+        res.json({ success: true });
+      } catch (error) {
+        res.status(502).json({ error: (error as Error).message });
       }
     });
 

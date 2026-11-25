@@ -33,7 +33,11 @@ export function shortHash(h: string): string {
 export function useCentrifugeStatus(): UseQueryResult<CentrifugeStatus> {
   return useQuery<CentrifugeStatus>({
     queryKey: ["/api/centrifuge/status"],
-    refetchInterval: 15_000,
+    // Faster while a bootstrap runs, so its progress line moves.
+    refetchInterval: (query) => {
+      const job = query.state.data?.bootstrapJob?.state;
+      return job && job !== "idle" ? 3_000 : 15_000;
+    },
   });
 }
 

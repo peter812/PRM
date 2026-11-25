@@ -18,6 +18,11 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { shortHash, useCentrifugeStatus } from "@/lib/centrifuge";
 import { BannedAccountsSection } from "@/components/centrifuge/banned-accounts-section";
+import { BootstrapControls } from "@/components/centrifuge/bootstrap-controls";
+import { EndpointSettingsCard } from "@/components/centrifuge/endpoint-settings-card";
+import { PoliciesCard } from "@/components/centrifuge/policies-card";
+
+const commits = (n: number) => `${n} ${n === 1 ? "commit" : "commits"}`;
 
 export default function CentrifugeSettingsPage() {
   const { toast } = useToast();
@@ -31,11 +36,17 @@ export default function CentrifugeSettingsPage() {
   const pushMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/centrifuge/sync/push");
-      return res.json();
+      return (await res.json()) as { sent: number; rejected: number; lastPushError?: string | null };
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/centrifuge/status"] });
-      toast({ title: "Push complete", description: "Outbox push cycle finished." });
+      // The worker records a failed cycle instead of throwing, so the route still answers 200.
+      if (data.lastPushError) {
+        toast({ title: "Push failed", description: data.lastPushError, variant: "destructive" });
+        return;
+      }
+      const rejected = data.rejected ? `, ${data.rejected} rejected` : "";
+      toast({ title: "Push complete", description: `${commits(data.sent)} sent${rejected}.` });
     },
     onError: (err: Error) => {
       toast({ title: "Push failed", description: err.message, variant: "destructive" });
@@ -45,11 +56,15 @@ export default function CentrifugeSettingsPage() {
   const pullMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/centrifuge/sync/pull");
-      return res.json();
+      return (await res.json()) as { applied: number; lastPullError?: string | null };
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/centrifuge/status"] });
-      toast({ title: "Pull complete", description: "Feed pull cycle finished." });
+      if (data.lastPullError) {
+        toast({ title: "Pull failed", description: data.lastPullError, variant: "destructive" });
+        return;
+      }
+      toast({ title: "Pull complete", description: `${commits(data.applied)} added.` });
     },
     onError: (err: Error) => {
       toast({ title: "Pull failed", description: err.message, variant: "destructive" });
@@ -113,23 +128,24 @@ export default function CentrifugeSettingsPage() {
     );
   }
 
+  const header = (
+    <div>
+      <h1 className="text-2xl font-semibold flex items-center gap-2">
+        <Share2 className="h-6 w-6" />
+        Centrifuge
+      </h1>
+      <p className="text-sm text-muted-foreground mt-1">
+        Connect PRM to a Centrifuge server, then watch sync health and set local Centrifuge preferences.
+      </p>
+    </div>
+  );
+
   if (!status?.enabled) {
     return (
-      <div className="container max-w-4xl py-6 px-4 md:pl-12">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Share2 className="h-5 w-5" />
-              Centrifuge
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground">
-              Centrifuge is off. Set <code className="font-mono">CENTRIFUGE_ENABLED=true</code> and the connection in{" "}
-              <code className="font-mono">.env</code>, then restart PRM.
-            </p>
-          </CardContent>
-        </Card>
+      <div className="container max-w-4xl py-6 px-4 md:pl-12 space-y-6">
+        {header}
+        <EndpointSettingsCard />
+        <PoliciesCard />
       </div>
     );
   }
@@ -139,15 +155,11 @@ export default function CentrifugeSettingsPage() {
 
   return (
     <div className="container max-w-4xl py-6 px-4 md:pl-12 space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold flex items-center gap-2">
-          <Share2 className="h-6 w-6" />
-          Centrifuge
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Federation status, sync health, and local Centrifuge preferences.
-        </p>
-      </div>
+      {header}
+
+      <EndpointSettingsCard />
+
+      <PoliciesCard />
 
       {/* 1. Connection */}
       <Card>
@@ -194,6 +206,22 @@ export default function CentrifugeSettingsPage() {
               <Badge variant="outline">{status.summariesEnabled ? "On" : "Off"}</Badge>
             </div>
           </div>
+          {status.contentRefs && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t" data-testid="centrifuge-content-refs-status">
+              <span className="text-muted-foreground">Content refs:</span>
+              <Badge variant={status.contentRefs.enabled ? "outline" : "secondary"}>
+                {status.contentRefs.enabled ? "on" : "off"}
+              </Badge>
+              {status.contentRefs.reason !== "on" && (
+                <span className="text-xs text-muted-foreground">({status.contentRefs.reason})</span>
+              )}
+              {Object.entries(status.contentRefs.buckets).map(([bucket, dedupGroup]) => (
+                <span key={bucket} className="text-xs text-muted-foreground font-mono">
+                  {bucket}: dedup_group={dedupGroup}
+                </span>
+              ))}
+            </div>
+          )}
           {/* DECISION: There's no data-port route to change shareMode, pullMode, or summariesEnabled.
               PLAN §6.1 says pull mode can be set in PRM Settings; that needs a new Centrifuge route and is left for later. */}
           <p className="text-xs text-muted-foreground">
@@ -234,6 +262,7 @@ export default function CentrifugeSettingsPage() {
               <div className="text-xs font-mono mt-1">{status.failingSince ?? "—"}</div>
             </div>
           </div>
+          <BootstrapControls status={status} />
 
           {(status.lastPushError || status.lastPullError) && (
             <div className="space-y-1 p-3 rounded-lg bg-destructive/10 text-destructive text-xs">

@@ -26,7 +26,11 @@ import { enqueueAutoRecognition } from "../recognition";
 import { getImageDimensions } from "../profile-image";
 import { onPostAddedForSummary } from "../summary-queue";
 import { findInstagramAccount, instagramPkOf } from "../instagram-identity";
+import { linkNewAccount } from "../centrifuge/link-account";
 import { afterSentNotesChange } from "../centrifuge/writers";
+import { isBannedImport } from "../centrifuge/bans-guard";
+import { centrifugeEnabled } from "../centrifuge/config";
+import { enqueuePostChanges, loadPostState, uploadPostMedia } from "../centrifuge/post-commits";
 
 const INSTAGRAM_TYPE_ID = "00000000-0000-0000-0001-000000000001";
 // A story video (≤ 60 s) is usually 3–15 MB; the scraper skips anything over its own cap (50 MB by default).
@@ -230,7 +234,7 @@ export const storyUpload = upload.fields([{ name: "image", maxCount: 1 }, { name
 export type Upload = { buffer: Buffer; mimetype?: string };
 
 export type StoryMeta = z.infer<typeof storyMetaSchema>;
-export type StoryOutcome = { outcome: "no_account" | "skipped" | "duplicate" | "stored"; postId?: string };
+export type StoryOutcome = { outcome: "no_account" | "skipped" | "banned" | "duplicate" | "stored"; postId?: string };
 /** A tracking job already holds the account its highlights belong to; a story run looks each item's up. */
 type StoryRun = { runId: string | null; groupKind: "story_run" | "tracking_job"; account?: { id: string; skipStories: boolean } };
 
@@ -245,6 +249,15 @@ export async function ingestStoryItem(meta: StoryMeta, image: Upload, video: Upl
   const account = run.account ?? (await findInstagramAccount(instagramPkOf({ pk: meta.userPk }), username));
   if (!account) return { outcome: "no_account" };
   if (account.skipStories) return { outcome: "skipped" };
+  // D44: a banned account's own stories are never written.
+  const [poster] = await db
+    .select({ typeId: socialAccounts.typeId, instagramUserId: socialAccounts.instagramUserId, username: socialAccounts.username })
+    .from(socialAccounts)
+    .where(eq(socialAccounts.id, account.id))
+    .limit(1);
+  if (poster && (await isBannedImport({ typeId: poster.typeId, platformUserId: poster.instagramUserId ?? null, username: poster.username || null })).banned) {
+    return { outcome: "banned" };
+  }
 
   const postId = storyPostId(cleanStoryPk);
   const [existing] = await db.select({ id: socialAccountPosts.id }).from(socialAccountPosts).where(eq(socialAccountPosts.id, postId)).limit(1);
@@ -278,7 +291,12 @@ export async function ingestStoryItem(meta: StoryMeta, image: Upload, video: Upl
     }
   };
 
-  const [imageUrl] = await Promise.all([resolveImage(), resolveVideo()]);
+  const [imageUrl, , cfMedia] = await Promise.all([
+    resolveImage(),
+    resolveVideo(),
+    // Centrifuge's copy of the frame, uploaded before the transaction (sub-plan 22). [] when off.
+    uploadPostMedia(account.id, [{ index: 0, buffer, mime: image.mimetype }]),
+  ]);
 
   // The post row goes first so a duplicate writes nothing; the photo lands with it or not at all.
   // The stored file can be smaller than the size Instagram reports; face boxes use the file's pixels.
@@ -315,6 +333,7 @@ export async function ingestStoryItem(meta: StoryMeta, image: Upload, video: Upl
         ogMetadata: { source: "instagram-story", storyPk: cleanStoryPk, takenAt },
       })
       .returning({ id: photos.id });
+    await enqueuePostChanges(tx, { postId, before: null, source: "prm-stories", observedAt: new Date(), media: cfMedia });
     return photo.id;
   });
 
@@ -331,7 +350,7 @@ export async function ingestStoryItem(meta: StoryMeta, image: Upload, video: Upl
   return { outcome: "stored", postId };
 }
 
-const STORY_STATUS: Record<StoryOutcome["outcome"], number> = { no_account: 202, skipped: 202, duplicate: 200, stored: 201 };
+const STORY_STATUS: Record<StoryOutcome["outcome"], number> = { no_account: 202, skipped: 202, banned: 202, duplicate: 200, stored: 201 };
 
 /**
  * `ingestStoryItem` for a multipart request (`meta` + `image` + optional
@@ -472,7 +491,11 @@ export function registerStories(app: Express) {
       const merged = new Map((post.seenBy?.viewers ?? []).map((v) => [v.pk, v]));
       for (const v of viewers) merged.set(v.pk, { ...v, reply: v.reply ?? merged.get(v.pk)?.reply ?? null });
       const seenBy: StorySeenBy = { capturedAt: new Date().toISOString(), viewerCount, viewers: [...merged.values()] };
-      await db.update(socialAccountPosts).set({ seenBy, updatedAt: new Date() }).where(eq(socialAccountPosts.id, postId));
+      await db.transaction(async (tx) => {
+        const before = centrifugeEnabled() ? await loadPostState(tx, postId) : null;
+        await tx.update(socialAccountPosts).set({ seenBy, updatedAt: new Date() }).where(eq(socialAccountPosts.id, postId));
+        await enqueuePostChanges(tx, { postId, before, source: "prm-stories", observedAt: new Date() });
+      });
       res.json({ outcome: "stored", viewers: seenBy.viewers.length });
     } catch (error) {
       console.error("Error storing story seen-by:", error);
@@ -502,13 +525,14 @@ export function registerStories(app: Express) {
         const notes = [...account.sentNotes];
         const i = notes.findIndex((n) => n.noteId === note.noteId);
         if (i < 0) notes.push({ ...note, seenAt: [seenAt] });
-        else if (notes[i].seenAt.includes(seenAt)) return "seen_again"; // a retried delivery
+        else if (notes[i].seenAt.includes(seenAt)) return { kind: "seen_again" as const }; // a retried delivery
         else notes[i] = { ...notes[i], seenAt: [...notes[i].seenAt, seenAt].sort() };
         await tx.update(socialAccounts).set({ sentNotes: notes }).where(eq(socialAccounts.id, account.id));
         await afterSentNotesChange(tx, account.id, account.sentNotes, notes, "prm-stories");
-        return created ? "created_account" : i < 0 ? "stored" : "seen_again";
+        return created ? { kind: "created_account" as const, accountId: account.id } : { kind: i < 0 ? ("stored" as const) : ("seen_again" as const) };
       });
-      res.json({ outcome });
+      if (outcome.kind === "created_account") void linkNewAccount(outcome.accountId);
+      res.json({ outcome: outcome.kind });
     } catch (error) {
       console.error("Error storing inbox note:", error);
       res.status(500).json({ error: "Failed to store note" });

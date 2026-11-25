@@ -96,10 +96,15 @@ function EmbeddedMessagesView({
   title,
   importSource,
 }: EmbeddedMessagesViewProps) {
-  // A message-chunk link (?conversation=&chunk=) opens that conversation with the chunk highlighted.
+  // A search link (?conversation= plus &chunk= or &message=) opens that conversation with those messages highlighted.
   const [linked] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return { conversationId: params.get("conversation"), chunkId: params.get("chunk") };
+    const chunk = params.get("chunk");
+    const message = params.get("message");
+    return {
+      conversationId: params.get("conversation"),
+      highlightLink: chunk ? `/api/message-chunks/${chunk}` : message ? `/api/messages/${message}/link` : undefined,
+    };
   });
   const [selectedId, setSelectedId] = useState<string | null>(linked.conversationId);
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
@@ -136,7 +141,7 @@ function EmbeddedMessagesView({
               perspectiveAccountIds={perspective ? perspectiveAccountIds : undefined}
               onBack={isMobile ? () => setSelectedId(null) : undefined}
               onDeleted={() => setSelectedId(null)}
-              highlightChunkId={selectedId === linked.conversationId ? linked.chunkId ?? undefined : undefined}
+              highlightLink={selectedId === linked.conversationId ? linked.highlightLink : undefined}
             />
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-muted-foreground select-none">

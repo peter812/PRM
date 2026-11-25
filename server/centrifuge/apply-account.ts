@@ -134,6 +134,10 @@ export async function applySocialAccountCommit(
       if (op.field === "username" && (op.to === null || op.to === "")) {
         continue;
       }
+      // Edge counts are NOT NULL locally.
+      if ((op.field === "followers_count" || op.field === "following_count") && op.to == null) {
+        continue;
+      }
 
       const prevObs = observedMap[op.field];
       const prevObsMs = prevObs ? Date.parse(prevObs) : NaN;

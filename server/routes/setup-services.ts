@@ -6,6 +6,8 @@ import { db } from "../db";
 import { sql, eq, or } from "drizzle-orm";
 import { storyImporters } from "@shared/schema";
 import { storiesServiceHeaders, storiesServiceUrl } from "../stories-scheduler";
+import { centrifugeEnabled } from "../centrifuge/config";
+import { STATE_KEYS, getState } from "../centrifuge/state";
 
 interface ServiceHealthResult {
   ok: boolean;
@@ -125,16 +127,33 @@ const checkComputeCached = withTtlCache(checkCompute);
 const checkStoriesCached = withTtlCache(checkStories);
 const checkAiCached = withTtlCache(checkAi);
 
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const ageMs = (iso: string | null) => (iso ? Math.max(0, Date.now() - Date.parse(iso)) : null);
+
+/** Centrifuge sync health from saved state only (no network call), with ages since the last pull and push. */
+async function checkCentrifuge(): Promise<ServiceHealthResult & { pullAgeMs: number | null; pushAgeMs: number | null }> {
+  const [pullAt, pushAt, pullErr, pushErr, failingSince] = await Promise.all(
+    [STATE_KEYS.lastPullAt, STATE_KEYS.lastPushAt, STATE_KEYS.lastPullError, STATE_KEYS.lastPushError, STATE_KEYS.failingSince].map((k) => getState(k)),
+  );
+  const errors = [pullErr && `pull: ${pullErr}`, pushErr && `push: ${pushErr}`].filter(Boolean).join(" · ");
+  const failingAge = ageMs(failingSince);
+  const status = !errors ? "online" : failingAge !== null && failingAge > ONE_HOUR_MS ? "offline" : "degraded";
+  return { ok: !errors, status, message: errors, pullAgeMs: ageMs(pullAt), pushAgeMs: ageMs(pushAt) };
+}
+
 export function registerSetupServicesRoutes(app: Express) {
-  // The header's status dot: PRM itself (its database), S3, Compute, Stories.
+  // The header's status dot: PRM itself (its database), S3, Compute, Stories, and Centrifuge when enabled.
   app.get("/api/status-dot", async (_req, res) => {
     const prm = db.execute(sql`select 1`).then(
       (): ServiceHealthResult => ({ ok: true, status: "online", message: "Online" }),
       (err: any): ServiceHealthResult => ({ ok: false, status: "degraded", message: `Database error: ${err.message}` }),
     );
     const stories = checkStoriesCached().catch((err: any): ServiceHealthResult => ({ ok: false, status: "offline", message: err.message }));
-    const [p, s3, compute, st] = await Promise.all([prm, checkS3Cached(), checkComputeCached(), stories]);
-    res.json({ prm: p, s3, compute, stories: st });
+    const centrifuge = centrifugeEnabled()
+      ? checkCentrifuge().catch((err: any) => ({ ok: false, status: "degraded" as const, message: err.message, pullAgeMs: null, pushAgeMs: null }))
+      : undefined;
+    const [p, s3, compute, st, cf] = await Promise.all([prm, checkS3Cached(), checkComputeCached(), stories, centrifuge]);
+    res.json({ prm: p, s3, compute, stories: st, ...(cf && { centrifuge: cf }) });
   });
 
   // Aggregated health check for the sub-services

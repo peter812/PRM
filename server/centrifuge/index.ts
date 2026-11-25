@@ -1,21 +1,47 @@
 import { log } from "../vite";
-import { centrifugeEnabled } from "./config";
-import { getHandshake } from "./handshake";
-import { startMediaJobs } from "./media-jobs";
-import { startPullWorker } from "./pull-worker";
-import { startPushWorker } from "./push-worker";
+import { stopBootstrapJob } from "./bootstrap-job";
+import { centrifugeConfigSource, centrifugeEnabled, getCentrifugeConfig } from "./config";
+import { clearHandshakeCache, getHandshake } from "./handshake";
+import { startMediaJobs, stopMediaJobs } from "./media-jobs";
+import { startPullWorker, stopPullWorker } from "./pull-worker";
+import { startPushWorker, stopPushWorker } from "./push-worker";
+import { loadCentrifugeSettings, recordSyncedEndpoint } from "./settings";
 
-/** Called once from server/index.ts. Does nothing unless Centrifuge is enabled. Never throws: logs and returns. */
+function errMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Called once from server/index.ts, and again by restartCentrifuge. Reads the endpoint saved on
+ * /settings/centrifuge (unless `.env` sets one), then starts the workers. Does nothing unless Centrifuge is enabled.
+ * Never throws: logs and returns.
+ */
 export async function startCentrifuge(): Promise<void> {
+  if (centrifugeConfigSource() === "settings") {
+    try {
+      await loadCentrifugeSettings();
+    } catch (err) {
+      log(`[Centrifuge] could not read saved settings: ${errMessage(err)}`);
+    }
+  }
+
   if (!centrifugeEnabled()) {
     log("[Centrifuge] disabled");
     return;
   }
 
   try {
+    const cfg = getCentrifugeConfig();
+    await recordSyncedEndpoint(cfg);
+  } catch (err) {
+    log(`[Centrifuge] endpoint is not usable: ${errMessage(err)}`);
+    return;
+  }
+
+  try {
     await getHandshake(true);
   } catch (err) {
-    log(`[Centrifuge] initial handshake failed: ${err instanceof Error ? err.message : String(err)}`);
+    log(`[Centrifuge] initial handshake failed: ${errMessage(err)}`);
   }
 
   try {
@@ -23,6 +49,23 @@ export async function startCentrifuge(): Promise<void> {
     startPullWorker();
     startMediaJobs();
   } catch (err) {
-    log(`[Centrifuge] failed to start workers: ${err instanceof Error ? err.message : String(err)}`);
+    log(`[Centrifuge] failed to start workers: ${errMessage(err)}`);
   }
+}
+
+/** Stops every worker and forgets the cached handshake. Synced data stays. */
+export function stopCentrifuge(): void {
+  // The endpoint may be changing or going away: a running bootstrap stops after its current account.
+  stopBootstrapJob();
+  stopPushWorker();
+  stopPullWorker();
+  stopMediaJobs();
+  clearHandshakeCache();
+}
+
+/** After the settings page saves or removes the endpoint: stop, re-read, start. */
+export async function restartCentrifuge(): Promise<void> {
+  stopCentrifuge();
+  log("[Centrifuge] restarting with new settings");
+  await startCentrifuge();
 }

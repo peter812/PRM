@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { AlertCircle, ChevronDown, Clock, Loader2, X } from "lucide-react";
+import { AlertCircle, ChevronDown, Clock, ExternalLink, Loader2, X } from "lucide-react";
+import { Link } from "wouter";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -450,6 +451,7 @@ function PendingJob({ job, onCancel }: { job: TrackingJob; onCancel?: () => void
 
 function DirectEntry({ entry, onOpen }: { entry: SocialAccountHistoryEntry; onOpen: () => void }) {
   const changedImage = entry.profileFieldsChanged.includes("image");
+  const [expanded, setExpanded] = useState(false);
   return (
     <Card
       className="p-4 cursor-pointer hover-elevate"
@@ -481,9 +483,86 @@ function DirectEntry({ entry, onOpen }: { entry: SocialAccountHistoryEntry; onOp
             </div>
           )}
           <Badge variant="secondary" className="text-[10px]">{entry.changeSource}</Badge>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 w-6 p-0 text-muted-foreground"
+            title={expanded ? "Hide commits" : "Show commits"}
+            aria-expanded={expanded}
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpanded((v) => !v);
+            }}
+            data-testid={`button-history-commits-${entry.id}`}
+          >
+            <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
+          </Button>
         </div>
       </div>
+      {expanded && <CommitList entryId={entry.id} />}
     </Card>
+  );
+}
+
+/** Mirrors server/centrifuge/history-commits.ts HistoryCommit. */
+type HistoryCommit = {
+  hash: string | null;
+  outboxId: number;
+  status: string;
+  title: string;
+  summary: string | null;
+  link: string | null;
+};
+
+/** The Centrifuge commits behind one entry: `{id} - {title} (summary) link`. */
+function CommitList({ entryId }: { entryId: string }) {
+  const { data, isLoading, error } = useQuery<HistoryCommit[]>({
+    queryKey: ["/api/social-accounts/history", entryId, "commits"],
+    queryFn: async () => {
+      const res = await fetch(`/api/social-accounts/history/${entryId}/commits`);
+      if (!res.ok) throw new Error("Failed to fetch commits");
+      return res.json();
+    },
+  });
+  return (
+    // Clicks inside the list must not open the entry modal.
+    <div className="mt-3 border-t pt-2 cursor-default" onClick={(e) => e.stopPropagation()} data-testid={`list-history-commits-${entryId}`}>
+      {isLoading ? (
+        <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+          <Loader2 className="h-3 w-3 animate-spin" /> Loading commits…
+        </p>
+      ) : error ? (
+        <p className="text-xs text-destructive">{(error as Error).message}</p>
+      ) : !data?.length ? (
+        <p className="text-xs text-muted-foreground italic">No commits for this entry.</p>
+      ) : (
+        <ul className="space-y-1 text-xs">
+          {data.map((c) => (
+            <li key={`${c.outboxId}-${c.hash}`} className="flex items-baseline gap-1.5 flex-wrap">
+              <code
+                className={`font-mono ${c.hash ? "text-foreground" : "text-muted-foreground"}`}
+                title={c.hash ?? `Outbox #${c.outboxId}`}
+              >
+                {c.hash ? c.hash.slice(0, 8) : `#${c.outboxId}`}
+              </code>
+              <span className="text-muted-foreground">-</span>
+              <span className="font-medium">{c.title}</span>
+              {c.summary && <span className="text-muted-foreground">({c.summary})</span>}
+              {c.status !== "sent" && c.status !== "pulled" && (
+                <Badge variant={c.status === "failed" || c.status === "conflict" ? "destructive" : "outline"} className="text-[10px] py-0">
+                  {c.status}
+                </Badge>
+              )}
+              {c.link && (
+                <Link href={c.link} className="inline-flex items-center gap-0.5 text-primary hover:underline">
+                  view <ExternalLink className="h-3 w-3" />
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

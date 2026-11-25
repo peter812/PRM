@@ -226,14 +226,26 @@ export function registerSummaryRoutes(app: Express) {
 
   app.post("/api/summary-queue/retry-failed", async (_req, res) => {
     try {
-      const updated = await db
-        .update(summaryJobs)
-        .set({ status: "pending", attempts: 0, error: null, startedAt: null, completedAt: null })
-        .where(eq(summaryJobs.status, "failed"))
-        .returning({ id: summaryJobs.id });
-      if (updated.length > 0) wakeSummaryRunner();
-      res.json({ retried: updated.length });
+      // summary_jobs_live_uniq allows one pending/running job per target: revive only the
+      // newest failed job per target, and skip targets that already have a live job.
+      const result = await db.execute(sql`
+        UPDATE summary_jobs
+        SET status = 'pending', attempts = 0, error = NULL, started_at = NULL, completed_at = NULL
+        WHERE id IN (
+          SELECT DISTINCT ON (f.kind, f.target_id) f.id
+          FROM summary_jobs f
+          WHERE f.status = 'failed'
+            AND NOT EXISTS (SELECT 1 FROM summary_jobs l WHERE l.kind = f.kind
+              AND l.target_id = f.target_id AND l.status IN ('pending', 'running'))
+          ORDER BY f.kind, f.target_id, f.created_at DESC
+        )
+        RETURNING id
+      `);
+      const retried = result.rows.length;
+      if (retried > 0) wakeSummaryRunner();
+      res.json({ retried });
     } catch (error) {
+      console.error("Failed to retry summary jobs:", error);
       res.status(500).json({ error: "Failed to retry summary jobs" });
     }
   });

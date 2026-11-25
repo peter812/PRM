@@ -68,3 +68,34 @@ where the row is saved and the commit isn't; the next change to that field, or b
 | `task-worker.ts:3574` | `isHqImage`. The image's quality goes up with its media op. |
 | `task-worker.ts:4416` | `externalImageUrl` |
 | `tracking.ts` (86, 165, 170, 184, 312) | Interest level, cadence, due and checked dates |
+
+## Posts, stories and highlights (sub-plan 22)
+
+Each writer below queues its commit inside the same transaction as the write. The functions are in
+`server/centrifuge/post-commits.ts`.
+
+| Writer | What it writes | Hook |
+|---|---|---|
+| `routes/tracking.ts` `applyPost`, existing post | Shared post fields, comments | `loadPostState` before, then `enqueuePostChanges` |
+| `routes/tracking.ts` `applyPost`, new post | Post row, slides, comments | `uploadPostMedia` before the transaction, then `enqueuePostChanges(before: null, media)`. The poster is checked with `isBannedImport` first (D44). |
+| `routes/tracking.ts` `linkTagged` | Tag links added | `withPostChanges` |
+| `routes/tracking.ts` `applyTaggedSection` | Tag links marked removed | `withPostChanges` |
+| `routes/tracking.ts` `applyPostsSection` | `isDeleted` flags | `withPostChanges` |
+| `routes/tracking.ts` `upsertHighlight` | Highlight title and memberships | `loadHighlightState` before, then `enqueueHighlightChanges` |
+| `routes/tracking.ts` `applyHighlightsSection` | Deleted sets and their memberships | `withHighlightChanges` (a deleted set goes up as `items: []`) |
+| `routes/stories.ts` `ingestStoryItem` | Story post and its frame | `uploadPostMedia`, then `enqueuePostChanges(before: null, media)`. The poster is checked with `isBannedImport` first (D44). |
+| `routes/stories.ts` seen-by handler | `seenBy` | `loadPostState` before, then `enqueuePostChanges` |
+| `storage.ts` `createPost` | Post row | `enqueuePostChanges(before: null)` |
+| `storage.ts` `updatePost` | Post row | `loadPostState` before, then `enqueuePostChanges` |
+| Pulled commits and snapshots | Everything above | `posts-apply.ts`. Pulled changes are never queued back. |
+
+### Not hooked: gaps to close later
+
+| Writer | Why it's left | Who closes it |
+|---|---|---|
+| `routes/social-media.ts` bulk delete (`isDeleted: true`) | Not on sub-plan 22's file list. | A follow-up should wrap it in `withPostChanges`. Until then, the next capture of the post, or bootstrap (sub-plan 26), sends the flag. |
+| `storage.ts` `deletePost` (hard delete) | The protocol has no post delete. | No commit: the post stays on Centrifuge. |
+| `storage.ts` storage-URL rewrite of `content`/`videoUrl`, and clearing Instagram CDN `content` | PRM's own storage URLs. Slides go up as media ops. | Local only. |
+| `storage.ts` duplicate-account merge, `account-merge.ts` post moves | Merges are sub-plan 20. The merge commit carries the result. | Sub-plan 20. |
+| `routes/tracking.ts` highlight color PATCH | `color` is local only. | Local only. |
+| `recognition.ts`, `summaries.ts`, `summary-queue.ts`, `banned-actions.ts`, `ai-vector.ts` | Transcripts, AI summaries, `faceIds` and `vectorSyncedAt` | Analysis is sub-plan 23; the rest is local only. |

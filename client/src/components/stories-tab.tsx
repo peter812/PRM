@@ -16,6 +16,7 @@ import { withImageSize } from "@shared/image-size";
 import { PostSummarySection } from "@/components/account-summary";
 import { VideoTranscript } from "@/components/video-transcript";
 import { PhotoFaces, postSlidesKey } from "@/components/photo-faces";
+import { SongLink } from "@/components/song-link";
 
 /** What prm-stories puts in social_account_posts.metadata for a story. */
 interface StoryMetadata {
@@ -323,7 +324,7 @@ export function StoryDialog({ stories, highlights, onClose }: { stories: SocialA
               );
             })()}
             {meta.music && (meta.music.title || meta.music.artist) && (
-              <Row label="Music">{[meta.music.title, meta.music.artist].filter(Boolean).join(" — ")}</Row>
+              <Row label="Music"><SongLink title={meta.music.title} artist={meta.music.artist} /></Row>
             )}
             {meta.isAd && <Badge variant="outline">Paid partnership</Badge>}
           </div>

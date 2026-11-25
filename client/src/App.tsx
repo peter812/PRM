@@ -75,7 +75,7 @@ const BioWordCloudDemo = lazy(() => import("@/pages/bio-word-cloud-demo"));
 const ImageSummaryWordCloudDemo = lazy(() => import("@/pages/image-summary-word-cloud-demo"));
 const OllamaParamsDemo = lazy(() => import("@/pages/ollama-params-demo"));
 const AiChatDemo = lazy(() => import("@/pages/ai-chat-demo"));
-const EventLogDemo = lazy(() => import("@/pages/event-log-demo"));
+const EventsPage = lazy(() => import("@/pages/events"));
 const RosterImportDemo = lazy(() => import("@/pages/roster-import-demo"));
 const ReferencesPage = lazy(() => import("@/pages/references"));
 const DemosPage = lazy(() => import("@/pages/demos"));
@@ -86,12 +86,12 @@ const ImageDetailPage = lazy(() => import("@/pages/image-detail"));
 const ImagesListPage = lazy(() => import("@/pages/images-list"));
 const DailyNotesList = lazy(() => import("@/pages/daily-notes"));
 const DailyNoteDetail = lazy(() => import("@/pages/daily-note-detail"));
-const SuperSearchPage = lazy(() => import("@/pages/super-search"));
-const SuperSearchMediaPage = lazy(() => import("@/pages/super-search-media"));
+const SearchPage = lazy(() => import("@/pages/search"));
 const MessageChunkRedirect = lazy(() => import("@/pages/message-chunk-redirect"));
 const PendingSocialImportsPage = lazy(() => import("@/pages/pending-social-imports"));
 const SocialTrackingPage = lazy(() => import("@/pages/social-tracking"));
 const SocialAccountsIssuesPage = lazy(() => import("@/pages/social-accounts-issues"));
+const SocialPostsFeedPage = lazy(() => import("@/pages/social-posts-feed"));
 const InstagramSummariesPage = lazy(() => import("@/pages/instagram-summaries"));
 const NotesPage = lazy(() => import("@/pages/notes"));
 const NotFound = lazy(() => import("@/pages/not-found"));
@@ -202,6 +202,12 @@ function GraphRedirect() {
   return <Redirect to={`/social-graph-3d?${search.toString()}`} replace />;
 }
 
+/** The old Super Search pages now live in /search; ?q= carries over, with semantic matches on. */
+function SuperSearchRedirect() {
+  const q = new URLSearchParams(window.location.search).get("q") ?? "";
+  return <Redirect to={`/search?q=${encodeURIComponent(q)}&ai=1`} replace />;
+}
+
 function LoadingState() {
   return (
     <div className="flex items-center justify-center h-full w-full min-h-[50vh]">
@@ -221,6 +227,7 @@ function Router() {
         <ProtectedRoute path="/people" component={PeopleList} />
         <ProtectedRoute path="/person/:id" component={PersonProfile} />
         <ProtectedRoute path="/home" component={HomePage} />
+        <ProtectedRoute path="/events" component={EventsPage} />
         <ProtectedRoute path="/me" component={MeProfile} />
         <ProtectedRoute path="/groups" component={GroupsList} />
         <ProtectedRoute path="/groups/potential" component={PotentialGroupsPage} />
@@ -231,6 +238,7 @@ function Router() {
         <ProtectedRoute path="/social-accounts/pending-imports" component={PendingSocialImportsPage} />
         <ProtectedRoute path="/social-accounts/tracking" component={SocialTrackingPage} />
         <ProtectedRoute path="/social-accounts/issues" component={SocialAccountsIssuesPage} />
+        <ProtectedRoute path="/social-accounts/posts" component={SocialPostsFeedPage} />
         <ProtectedRoute path="/social-accounts/summaries" component={InstagramSummariesPage} />
         <ProtectedRoute path="/social-accounts/notes" component={NotesPage} />
         <ProtectedRoute path="/social-accounts/:uuid" component={SocialAccountProfile} />
@@ -255,7 +263,7 @@ function Router() {
         <ProtectedRoute path="/demos/bio-word-cloud" component={BioWordCloudDemo} />
         <ProtectedRoute path="/demos/image-summary-word-cloud" component={ImageSummaryWordCloudDemo} />
         <ProtectedRoute path="/demos/ollama-params" component={OllamaParamsDemo} />
-        <ProtectedRoute path="/demos/event-log" component={EventLogDemo} />
+        <ProtectedRoute path="/demos/event-log" component={() => <Redirect to="/events" />} />
         <ProtectedRoute path="/demos/roster-import" component={RosterImportDemo} />
         <ProtectedRoute path="/demos/references" component={ReferencesPage} />
         <ProtectedRoute path="/demos/elo-ranking" component={EloRanking} />
@@ -267,9 +275,11 @@ function Router() {
         <ProtectedRoute path="/images" component={ImagesListPage} />
         <ProtectedRoute path="/daily-notes" component={DailyNotesList} />
         <ProtectedRoute path="/daily-notes/:id" component={DailyNoteDetail} />
-        <ProtectedRoute path="/super-search/media" component={SuperSearchMediaPage} />
-        <ProtectedRoute path="/super-search" component={SuperSearchPage} />
+        <ProtectedRoute path="/search" component={SearchPage} />
+        <ProtectedRoute path="/super-search/media" component={SuperSearchRedirect} />
+        <ProtectedRoute path="/super-search" component={SuperSearchRedirect} />
         <ProtectedRoute path="/message-chunks/:id" component={MessageChunkRedirect} />
+        <ProtectedRoute path="/message/:id" component={MessageChunkRedirect} />
         <ProtectedRoute path="/backups" component={() => <Redirect to="/settings/import-export/backups" />} />
         <ProtectedRoute path="/import-export" component={() => <Redirect to="/settings/import-export" />} />
         <ProtectedRoute path="/import-export/backups" component={() => <Redirect to="/settings/import-export/backups" />} />

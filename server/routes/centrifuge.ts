@@ -13,9 +13,23 @@ import { requireAuth } from "../auth";
 import { db } from "../db";
 import { centrifugeClient } from "../centrifuge-client";
 import { registerBanRoutes } from "../centrifuge/bans-routes";
-import { centrifugeEnabled } from "../centrifuge/config";
+import { bootstrapJobStatus, startBootstrapJob, stopBootstrapJob } from "../centrifuge/bootstrap-job";
+import { getHandshake } from "../centrifuge/handshake";
+import { centrifugeConfigSource, centrifugeEnabled, getCentrifugeConfig } from "../centrifuge/config";
+import { restartCentrifuge } from "../centrifuge/index";
+import { PULL_POLICIES, SEND_POLICIES, getPolicies, setPolicies } from "../centrifuge/policies";
 import { pullNow } from "../centrifuge/pull-worker";
 import { pushNow, retryFailed } from "../centrifuge/push-worker";
+import {
+  EndpointInputError,
+  clearEndpoint,
+  describeEndpoint,
+  isEndpointChange,
+  mergeEndpoint,
+  saveEndpoint,
+  testEndpoint,
+  validateEndpoint,
+} from "../centrifuge/settings";
 import { STATE_KEYS, setState } from "../centrifuge/state";
 import { getStatus } from "../centrifuge/status";
 import { trackLocally } from "../centrifuge/subscriptions";
@@ -32,9 +46,46 @@ const postsQuerySchema = z.object({
   kind: z.enum(["posts", "stories"]).optional(),
 });
 
+/** POST /api/centrifuge/bootstrap/start. `restart` forgets earlier progress and starts from the first account. */
+const bootstrapStartBodySchema = z.object({
+  restart: z.boolean().optional(),
+});
+
 const settingsBodySchema = z.object({
   hideBannedResults: z.boolean().optional(),
 });
+
+/** PUT /api/centrifuge/policies. Missing fields keep the saved values. */
+const policiesBodySchema = z.object({
+  send: z.enum(SEND_POLICIES).optional(),
+  pull: z.enum(PULL_POLICIES).optional(),
+});
+
+const intervalSchema = z.number().int().min(1_000).max(24 * 60 * 60 * 1000);
+
+/** PUT /api/centrifuge/config and POST /api/centrifuge/config/test. Missing fields keep the saved values. */
+const endpointBodySchema = z.object({
+  enabled: z.boolean().optional(),
+  connectionString: z.string().max(4000).optional(),
+  url: z.string().max(2000).optional(),
+  instanceUuid: z.string().max(100).optional(),
+  privateKey: z.string().max(4000).optional(),
+  pullIntervalMs: intervalSchema.optional(),
+  pushIntervalMs: intervalSchema.optional(),
+  /** Required to move to a different server or instance once PRM has pulled from the current one. */
+  confirmEndpointChange: z.boolean().optional(),
+});
+
+function requireEditableConfig(_req: Request, res: Response, next: NextFunction): void {
+  if (centrifugeConfigSource() === "env") {
+    res.status(409).json({
+      code: "config_from_env",
+      message: "Centrifuge is configured in .env (CENTRIFUGE_ENABLED=true). Edit .env and restart PRM to change it.",
+    });
+    return;
+  }
+  next();
+}
 
 const mediaUrlsBodySchema = z.object({
   sha256s: z.array(z.string().regex(/^[0-9a-f]{64}$/i)),
@@ -91,8 +142,8 @@ export function registerCentrifugeRoutes(app: Express): void {
     requireAuth,
     requireCentrifugeEnabled,
     wrap(async (_req, res) => {
-      await pushNow();
-      res.json(await getStatus());
+      const stats = await pushNow();
+      res.json({ ...(await getStatus()), ...stats });
     }),
   );
 
@@ -101,8 +152,8 @@ export function registerCentrifugeRoutes(app: Express): void {
     requireAuth,
     requireCentrifugeEnabled,
     wrap(async (_req, res) => {
-      await pullNow();
-      res.json(await getStatus());
+      const { applied } = await pullNow();
+      res.json({ ...(await getStatus()), applied });
     }),
   );
 
@@ -113,6 +164,40 @@ export function registerCentrifugeRoutes(app: Express): void {
     wrap(async (_req, res) => {
       const retried = await retryFailed();
       res.json({ retried });
+    }),
+  );
+
+  // Bootstrap (sub-plan 26), run inside the app. Progress is in GET /api/centrifuge/status (bootstrap, bootstrapJob).
+  app.post(
+    "/api/centrifuge/bootstrap/start",
+    requireAuth,
+    requireCentrifugeEnabled,
+    wrap(async (req, res) => {
+      const parsed = bootstrapStartBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return sendValidationError(res, parsed.error);
+      if (bootstrapJobStatus().state !== "idle") {
+        res.status(409).json({ code: "bootstrap_running", message: "The bootstrap is already running." });
+        return;
+      }
+      // Fail fast with a clear message instead of starting a run that can only stall.
+      if (!(await getHandshake(true))) {
+        res.status(503).json({ code: "centrifuge_unreachable", message: "Centrifuge did not answer the handshake." });
+        return;
+      }
+      if (!startBootstrapJob({ restart: parsed.data.restart })) {
+        res.status(409).json({ code: "bootstrap_running", message: "The bootstrap is already running." });
+        return;
+      }
+      res.status(202).json(bootstrapJobStatus());
+    }),
+  );
+
+  app.post(
+    "/api/centrifuge/bootstrap/stop",
+    requireAuth,
+    wrap(async (_req, res) => {
+      stopBootstrapJob();
+      res.json(bootstrapJobStatus());
     }),
   );
 
@@ -132,6 +217,132 @@ export function registerCentrifugeRoutes(app: Express): void {
       }
 
       res.json(await getStatus());
+    }),
+  );
+
+  // Policies (/settings/centrifuge). These work while Centrifuge is off, so they can be set before switching it on.
+  app.get(
+    "/api/centrifuge/policies",
+    requireAuth,
+    wrap(async (_req, res) => {
+      res.json(await getPolicies());
+    }),
+  );
+
+  app.put(
+    "/api/centrifuge/policies",
+    requireAuth,
+    wrap(async (req, res) => {
+      const parsed = policiesBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return sendValidationError(res, parsed.error);
+      const before = await getPolicies();
+      await setPolicies(parsed.data);
+      const after = await getPolicies();
+
+      // Leaving "none" starts the paused worker straight away instead of at its next tick.
+      if (centrifugeEnabled()) {
+        if (before.send === "none" && after.send !== "none") void pushNow().catch(() => undefined);
+        if (before.pull === "none" && after.pull !== "none") void pullNow().catch(() => undefined);
+      }
+      res.json(after);
+    }),
+  );
+
+  // Endpoint settings (/settings/centrifuge). These work while Centrifuge is off.
+  app.get(
+    "/api/centrifuge/config",
+    requireAuth,
+    wrap(async (_req, res) => {
+      res.json(describeEndpoint());
+    }),
+  );
+
+  app.post(
+    "/api/centrifuge/config/test",
+    requireAuth,
+    wrap(async (req, res) => {
+      const parsed = endpointBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return sendValidationError(res, parsed.error);
+      try {
+        // With nothing new typed in, test what is in use (env or saved).
+        const cfg =
+          centrifugeConfigSource() === "env"
+            ? getCentrifugeConfig()
+            : validateEndpoint({ ...mergeEndpoint(parsed.data), enabled: true });
+        const hs = await testEndpoint(cfg);
+        res.json({
+          ok: true,
+          nickname: hs.nickname,
+          shareMode: hs.shareMode,
+          pullMode: hs.pullMode,
+          summariesEnabled: hs.summariesEnabled,
+        });
+      } catch (err) {
+        if (err instanceof EndpointInputError) {
+          res.status(400).json({ code: err.code, message: err.message });
+          return;
+        }
+        if (err instanceof CentrifugeHttpError) {
+          // 401/403 here means the key or instance is wrong, not that the PRM user is signed out.
+          res.json({ ok: false, code: err.code, status: err.status, message: err.message });
+          return;
+        }
+        if (err instanceof CentrifugeUnreachableError) {
+          res.json({ ok: false, code: "centrifuge_unreachable", message: err.message });
+          return;
+        }
+        throw err;
+      }
+    }),
+  );
+
+  app.put(
+    "/api/centrifuge/config",
+    requireAuth,
+    requireEditableConfig,
+    wrap(async (req, res) => {
+      const parsed = endpointBodySchema.safeParse(req.body);
+      if (!parsed.success) return sendValidationError(res, parsed.error);
+      const { confirmEndpointChange, ...input } = parsed.data;
+
+      let next;
+      try {
+        next = mergeEndpoint(input);
+        // Turned on, it must be complete. Turned off, an empty endpoint may be saved, but not a broken one.
+        const anyGiven = Boolean(next.url || next.instanceUuid || next.privateKey);
+        if (next.enabled || anyGiven) validateEndpoint(next);
+      } catch (err) {
+        if (err instanceof EndpointInputError) {
+          res.status(400).json({ code: err.code, message: err.message });
+          return;
+        }
+        throw err;
+      }
+
+      const change = await isEndpointChange(next);
+      if (change && !confirmEndpointChange) {
+        res.status(409).json({
+          code: "endpoint_change_needs_confirm",
+          message:
+            "This is a different Centrifuge server or instance from the one PRM has synced with. Saving resets the sync cursors.",
+        });
+        return;
+      }
+
+      await saveEndpoint(next, { resetSyncState: change });
+      await restartCentrifuge();
+      res.json(describeEndpoint());
+    }),
+  );
+
+  app.delete(
+    "/api/centrifuge/config",
+    requireAuth,
+    requireEditableConfig,
+    wrap(async (_req, res) => {
+      await clearEndpoint();
+      await restartCentrifuge();
+      res.json(describeEndpoint());
     }),
   );
 

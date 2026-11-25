@@ -52,8 +52,20 @@ import {
 import { enqueueAutoRecognition } from "../recognition";
 import { raiseIssue, resolveIssues } from "../account-issues";
 import { claimInstagramUserId, instagramPkOf } from "../instagram-identity";
-import { recordPostsDeletedEvents } from "../events";
+import { recordPostsDeletedEvents, recordPostsUndeletedEvents } from "../events";
 import { afterAccountUpdateById } from "../centrifuge/writers";
+import { isBannedImport } from "../centrifuge/bans-guard";
+import { centrifugeEnabled } from "../centrifuge/config";
+import type { DbExec } from "../centrifuge/db-exec";
+import {
+  enqueueHighlightChanges,
+  enqueuePostChanges,
+  loadHighlightState,
+  loadPostState,
+  uploadPostMedia,
+  withHighlightChanges,
+  withPostChanges,
+} from "../centrifuge/post-commits";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
@@ -62,9 +74,9 @@ export const postId = (pk: string) => generateDeterministicUuid(`instagram:post:
 type ScrapedComment = { pk: string; username: string; text: string; createdAt: string; likeCount?: number | null };
 
 /** Upsert a post's scraped comments, keyed on the Instagram comment id so re-scrapes refresh like counts. */
-async function upsertComments(postId: string, comments: ScrapedComment[]) {
+async function upsertComments(exec: DbExec, postId: string, comments: ScrapedComment[]) {
   if (!comments.length) return;
-  await db
+  await exec
     .insert(socialPostComments)
     .values(comments.map((c) => ({
       postId,
@@ -179,6 +191,8 @@ export async function upsertHighlight(accountId: string, meta: z.infer<typeof hi
       .where(and(eq(instagramHighlights.socialAccountId, accountId), eq(instagramHighlights.instagramId, meta.highlightId)))
       .limit(1);
     let outcome: HighlightOutcome = "unchanged";
+    // Centrifuge (sub-plan 22): the set as it was, for the commit queued at the end.
+    const before = set && centrifugeEnabled() ? await loadHighlightState(tx, set.id) : null;
     if (!set) {
       const live = await tx
         .select({ color: instagramHighlights.color })
@@ -228,6 +242,7 @@ export async function upsertHighlight(accountId: string, meta: z.infer<typeof hi
       `);
     }
     if (outcome === "unchanged" && (joined.length || left.length || moved.length)) outcome = "updated";
+    await enqueueHighlightChanges(tx, { highlightId: set.id, before, source: "prm-stories", observedAt: now });
     return outcome;
   });
 }
@@ -341,7 +356,7 @@ export async function applyInfo(account: SocialAccount, meta: z.infer<typeof inf
   return { imageReplaced: Boolean(image), imageChange: image?.imageChange ?? null };
 }
 
-type PostOutcome = { outcome: "updated" | "duplicate" | "stored"; postId: string };
+type PostOutcome = { outcome: "updated" | "duplicate" | "stored" | "banned"; postId: string };
 
 /**
  * One post. A post PRM already has (a redelivery) is updated in place; its
@@ -379,7 +394,8 @@ export async function applyPost(
   ctx: { job: TrackingJob; account: SocialAccount },
   meta: z.infer<typeof postMetaSchema>,
   slides: Upload[],
-  video: Upload | null,
+  /** Lines up with `slides`: a video slide's mp4, null for a photo or a video whose mp4 didn't come. */
+  videos: (Upload | null)[],
   opts: { taggedAccountId?: string } = {},
 ): Promise<PostOutcome> {
   const id = postId(meta.pk);
@@ -395,6 +411,10 @@ export async function applyPost(
   const tagged = Boolean(opts.taggedAccountId);
   const author = (meta.author ?? meta.poster?.username ?? ctx.account.username).trim().toLowerCase();
   const coauthorNames = (meta.coauthors ?? []).map((u) => u.trim().toLowerCase()).filter((u) => u && u !== author);
+  // D44: a banned poster's own posts are never written (references to them from other posts are kept).
+  if ((await isBannedImport({ typeId: INSTAGRAM_TYPE_ID, platformUserId: null, username: author })).banned) {
+    return { outcome: "banned", postId: id };
+  }
   const rows = [{ username: author, full_name: meta.poster?.fullName }, ...coauthorNames.map((username) => ({ username }))];
   const resolved = await resolveScrapedAccounts(rows, INSTAGRAM_TYPE_ID, tagged ? "prm-stories tagged" : "prm-stories");
   const primaryId = resolved.get(author);
@@ -409,7 +429,7 @@ export async function applyPost(
   const metadata: Record<string, unknown> = {
     ...((existing?.metadata as Record<string, unknown> | null) ?? {}),
     code: meta.code,
-    detail: { comments: meta.detail.comments, videoSupport: Boolean(video) },
+    detail: { comments: meta.detail.comments, videoSupport: videos.some(Boolean) },
     mediaType: meta.mediaType,
     productType: meta.productType ?? null,
     isPinned: meta.isPinned ?? false,
@@ -419,15 +439,28 @@ export async function applyPost(
     coauthors: coauthorNames,
     videoDuration: meta.videoDuration ?? null,
   };
+  // metadata.videoUrls lines up with the slides (null for a photo); a slide this import lacks keeps
+  // what an earlier one stored. metadata.videoUrl stays the first slide's video (the cover's), which
+  // transcription and the image pages read.
   const uploadVideo = async () => {
-    if (!video) return;
-    try {
-      metadata.videoUrl = await storeMedia(video.buffer, `${meta.pk}.mp4`, video.mimetype?.startsWith("video/") ? video.mimetype : "video/mp4", "video");
-    } catch (err) {
-      console.error(`Post ${meta.pk}: video not stored:`, err);
-      metadata.detail = { comments: meta.detail.comments, videoSupport: false };
-      metadata.videoError = err instanceof Error ? err.message : String(err);
-    }
+    if (!videos.some(Boolean)) return;
+    const prior = Array.isArray(metadata.videoUrls) ? (metadata.videoUrls as (string | null)[]) : [metadata.videoUrl as string | undefined];
+    const urls = await Promise.all(
+      meta.slides.map(async (_, i) => {
+        const video = videos[i];
+        if (!video) return prior[i] ?? null;
+        try {
+          return await storeMedia(video.buffer, i === 0 ? `${meta.pk}.mp4` : `${meta.pk}_${i}.mp4`, video.mimetype?.startsWith("video/") ? video.mimetype : "video/mp4", "video");
+        } catch (err) {
+          console.error(`Post ${meta.pk}: slide ${i} video not stored:`, err);
+          metadata.videoError = err instanceof Error ? err.message : String(err);
+          return prior[i] ?? null;
+        }
+      }),
+    );
+    metadata.videoUrls = urls;
+    metadata.videoUrl = urls[0] ?? undefined;
+    if (!urls.some(Boolean)) metadata.detail = { comments: meta.detail.comments, videoSupport: false };
   };
   // Instagram leaks the real like_count even when the poster hid it; PRM stores only what a viewer sees.
   const likesHidden = meta.likesHidden ?? existing?.likesHidden ?? false;
@@ -446,8 +479,12 @@ export async function applyPost(
 
   if (existing) {
     await uploadVideo();
-    await db.update(socialAccountPosts).set(buildShared()).where(eq(socialAccountPosts.id, id));
-    await upsertComments(id, meta.comments ?? []);
+    await db.transaction(async (tx) => {
+      const before = centrifugeEnabled() ? await loadPostState(tx, id) : null;
+      await tx.update(socialAccountPosts).set(buildShared()).where(eq(socialAccountPosts.id, id));
+      await upsertComments(tx, id, meta.comments ?? []);
+      await enqueuePostChanges(tx, { postId: id, before, source: "prm-stories", observedAt: new Date() });
+    });
     return { outcome: "updated", postId: id };
   }
 
@@ -467,7 +504,12 @@ export async function applyPost(
       }),
     );
   };
-  const [, stored] = await Promise.all([uploadVideo(), uploadSlides()]);
+  const [, stored, cfMedia] = await Promise.all([
+    uploadVideo(),
+    uploadSlides(),
+    // Centrifuge's copy of the slides, uploaded before the transaction (sub-plan 22). [] when off.
+    uploadPostMedia(primaryId, slides.map((s, index) => ({ index, buffer: s.buffer, mime: s.mimetype }))),
+  ]);
   const shared = buildShared();
   const photoIds = await db.transaction(async (tx) => {
     const [post] = await tx
@@ -496,10 +538,11 @@ export async function applyPost(
         ogMetadata: { source: "instagram-post", pk: meta.pk, code: meta.code, slide: i, takenAt: meta.takenAt },
       })))
       .returning({ id: photos.id });
+    await upsertComments(tx, id, meta.comments ?? []);
+    await enqueuePostChanges(tx, { postId: id, before: null, source: "prm-stories", observedAt: new Date(), media: cfMedia });
     return created.map((p) => p.id);
   });
   if (!photoIds) return { outcome: "duplicate", postId: id };
-  await upsertComments(id, meta.comments ?? []);
   for (const photoId of photoIds) syncEntityInBackground("image", photoId);
   const imageTaskGroupId = ctx.job.runId ? await runImageTaskGroup(ctx.job.runId, ctx.account.id, ctx.account.username ?? "", "tracking_job") : undefined;
   void enqueueAutoRecognition({ kind: "post", photoIds, videoPostId: metadata.videoUrl ? id : undefined, imageTaskGroupId, socialAccountId: primaryId });
@@ -516,12 +559,16 @@ async function queuePosterImage(accountId: string, url: string): Promise<void> {
 /** Link posts to the account whose Tagged tab showed them; a link seen again is live again. */
 async function linkTagged(accountId: string, postIds: string[]): Promise<number> {
   if (!postIds.length) return 0;
-  const rows = await db
-    .insert(socialAccountPostTags)
-    .values(postIds.map((postId) => ({ postId, socialAccountId: accountId })))
-    .onConflictDoUpdate({ target: [socialAccountPostTags.postId, socialAccountPostTags.socialAccountId], set: { lastSeenAt: sql`now()`, removedSeenAt: null } })
-    .returning({ postId: socialAccountPostTags.postId });
-  return rows.length;
+  return db.transaction((tx) =>
+    withPostChanges(tx, postIds, { source: "prm-stories", observedAt: new Date() }, async () => {
+      const rows = await tx
+        .insert(socialAccountPostTags)
+        .values(postIds.map((postId) => ({ postId, socialAccountId: accountId })))
+        .onConflictDoUpdate({ target: [socialAccountPostTags.postId, socialAccountPostTags.socialAccountId], set: { lastSeenAt: sql`now()`, removedSeenAt: null } })
+        .returning({ postId: socialAccountPostTags.postId });
+      return rows.length;
+    }),
+  );
 }
 
 /**
@@ -540,11 +587,13 @@ async function applyTaggedSection(account: SocialAccount, r: { status: string; s
   if (r.status !== "completed" || !r.complete) out.removalsSkipped = "incomplete";
   else if (!ids.length) out.removalsSkipped = "empty_scan";
   else {
-    const removed = await db
-      .update(socialAccountPostTags)
-      .set({ removedSeenAt: new Date() })
-      .where(and(eq(socialAccountPostTags.socialAccountId, account.id), isNull(socialAccountPostTags.removedSeenAt), notInArray(socialAccountPostTags.postId, ids)))
-      .returning({ postId: socialAccountPostTags.postId });
+    const gone = and(eq(socialAccountPostTags.socialAccountId, account.id), isNull(socialAccountPostTags.removedSeenAt), notInArray(socialAccountPostTags.postId, ids));
+    const removed = await db.transaction(async (tx) => {
+      const targets = (await tx.select({ postId: socialAccountPostTags.postId }).from(socialAccountPostTags).where(gone)).map((t) => t.postId);
+      return withPostChanges(tx, targets, { source: "prm-stories", observedAt: new Date() }, () =>
+        tx.update(socialAccountPostTags).set({ removedSeenAt: new Date() }).where(gone).returning({ postId: socialAccountPostTags.postId }),
+      );
+    });
     out.markedRemoved = removed.length;
   }
   return out;
@@ -558,6 +607,24 @@ type PostsSection = { seenPks?: string[]; complete?: boolean; oldestSeenAt?: str
  */
 export async function applyPostsSection(job: TrackingJob, account: SocialAccount, r: PostsSection): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
+  // A post flagged deleted that the grid shows again is not deleted: an
+  // earlier scan missed it, or it was archived and brought back.
+  if (r.seenPks?.length) {
+    const seenAgain = and(
+      eq(socialAccountPosts.socialAccountId, account.id),
+      eq(socialAccountPosts.isDeleted, true),
+      inArray(socialAccountPosts.instagramPk, r.seenPks),
+    );
+    const restored = await db.transaction(async (tx) => {
+      const targets = (await tx.select({ id: socialAccountPosts.id }).from(socialAccountPosts).where(seenAgain)).map((p) => p.id);
+      return withPostChanges(tx, targets, { source: "prm-stories", observedAt: new Date() }, () =>
+        tx.update(socialAccountPosts).set({ isDeleted: false, updatedAt: new Date() }).where(seenAgain).returning({ id: socialAccountPosts.id }),
+      );
+    });
+    out.markedNotDeleted = restored.length;
+    await recordPostsUndeletedEvents(account, restored.map((p) => p.id));
+  }
+
   // A post PRM holds that the grid no longer shows was deleted — within
   // what the scan measured. A complete walk measured everything; one that
   // stopped at the scan limit vouches only for posts newer than the last
@@ -579,11 +646,16 @@ export async function applyPostsSection(job: TrackingJob, account: SocialAccount
   } else if (!r.complete && !r.oldestSeenAt) {
     out.deletionsSkipped = "no_window";
   } else {
-    const rows = await db
-      .update(socialAccountPosts)
-      .set({ isDeleted: true, updatedAt: new Date() })
-      .where(and(...conditions))
-      .returning({ id: socialAccountPosts.id });
+    const rows = await db.transaction(async (tx) => {
+      const targets = (await tx.select({ id: socialAccountPosts.id }).from(socialAccountPosts).where(and(...conditions))).map((p) => p.id);
+      return withPostChanges(tx, targets, { source: "prm-stories", observedAt: new Date() }, () =>
+        tx
+          .update(socialAccountPosts)
+          .set({ isDeleted: true, updatedAt: new Date() })
+          .where(and(...conditions))
+          .returning({ id: socialAccountPosts.id }),
+      );
+    });
     deleted = rows.map((p) => p.id);
     out.markedDeleted = deleted.length;
   }
@@ -608,22 +680,25 @@ export async function applyPostsSection(job: TrackingJob, account: SocialAccount
 export async function applyHighlightsSection(account: SocialAccount, seenHighlightIds: string[]): Promise<number> {
   // A live set the profile no longer shows was deleted; its stories leave it with it.
   const now = new Date();
-  const gone = await db
-    .update(instagramHighlights)
-    .set({ deletedSeenAt: now })
-    .where(and(
-      eq(instagramHighlights.socialAccountId, account.id),
-      isNull(instagramHighlights.deletedSeenAt),
-      seenHighlightIds.length ? notInArray(instagramHighlights.instagramId, seenHighlightIds) : undefined,
-    ))
-    .returning({ id: instagramHighlights.id });
-  if (gone.length) {
-    await db
-      .update(instagramHighlightMemberships)
-      .set({ leftSeenAt: now, leftReason: "set_deleted" })
-      .where(and(inArray(instagramHighlightMemberships.highlightId, gone.map((g) => g.id)), isNull(instagramHighlightMemberships.leftSeenAt)));
-  }
-  return gone.length;
+  const missing = and(
+    eq(instagramHighlights.socialAccountId, account.id),
+    isNull(instagramHighlights.deletedSeenAt),
+    seenHighlightIds.length ? notInArray(instagramHighlights.instagramId, seenHighlightIds) : undefined,
+  );
+  // Centrifuge (sub-plan 22): a deleted set goes up with `items: []` (DECISION in post-commits.ts).
+  return db.transaction(async (tx) => {
+    const targets = (await tx.select({ id: instagramHighlights.id }).from(instagramHighlights).where(missing)).map((h) => h.id);
+    return withHighlightChanges(tx, targets, { source: "prm-stories", observedAt: now }, async () => {
+      const gone = await tx.update(instagramHighlights).set({ deletedSeenAt: now }).where(missing).returning({ id: instagramHighlights.id });
+      if (gone.length) {
+        await tx
+          .update(instagramHighlightMemberships)
+          .set({ leftSeenAt: now, leftReason: "set_deleted" })
+          .where(and(inArray(instagramHighlightMemberships.highlightId, gone.map((g) => g.id)), isNull(instagramHighlightMemberships.leftSeenAt)));
+      }
+      return gone.length;
+    });
+  });
 }
 
 const fail = (res: Response, what: string, error: unknown) => {
@@ -666,7 +741,8 @@ const scanManifestSchema = z.object({
   result: z.record(z.unknown()).default({}),
 });
 // Items are checked one by one at ingest, so one bad item costs that item, not the scan.
-const scanPostItem = z.object({ meta: postMetaSchema, slides: z.array(z.string()), video: z.string().optional() });
+/** `videos` lines up with `slides`; an older scraper sends one `video`, the first slide's. */
+const scanPostItem = z.object({ meta: postMetaSchema, slides: z.array(z.string()), videos: z.array(z.string().nullable()).optional(), video: z.string().optional() });
 // Lazy: stories.ts and this file import each other, so storyMetaSchema may not exist yet at load.
 const scanStoryItem = z.object({ meta: z.lazy(() => storyMetaSchema), image: z.string(), video: z.string().optional() });
 const scanSetItem = z.object({ meta: highlightMetaSchema, cover: z.string().optional() });
@@ -782,7 +858,7 @@ export async function ingestScan(jobId: string): Promise<void> {
 
     if (posts) {
       const s: SectionState = (sections.posts = { status: posts.status, reason: posts.reason, error: posts.error });
-      const counts: Record<string, unknown> = { mode: posts.mode, escalated: posts.escalated, stored: 0, updated: 0, duplicate: 0 };
+      const counts: Record<string, unknown> = { mode: posts.mode, escalated: posts.escalated, stored: 0, updated: 0, duplicate: 0, banned: 0 };
       await forEachWithConcurrency(posts.items, 4, async (raw) => {
         const parsed = scanPostItem.safeParse(raw);
         if (!parsed.success) {
@@ -791,11 +867,11 @@ export async function ingestScan(jobId: string): Promise<void> {
         }
         const item = parsed.data;
         try {
-          const [slides, video] = await Promise.all([
+          const [slides, videos] = await Promise.all([
             Promise.all(item.slides.map(read)),
-            readOptional(item.video),
+            Promise.all((item.videos ?? [item.video ?? null]).map((v) => readOptional(v ?? undefined))),
           ]);
-          const out = await applyPost({ job: currentJob, account }, item.meta, slides, video);
+          const out = await applyPost({ job: currentJob, account }, item.meta, slides, videos);
           counts[out.outcome] = (counts[out.outcome] as number) + 1;
         } catch (err) {
           itemFailed(`post ${item.meta.pk}`, err);
@@ -1052,7 +1128,8 @@ export function registerTracking(app: Express) {
     }
   });
 
-  // One post: multipart `meta` JSON + `slide_<n>` images + optional `video`.
+  // One post: multipart `meta` JSON + `slide_<n>` images + `video_<n>` for each video slide
+  // (an older scraper sends one `video`, the first slide's).
   // On /tagged (tagged-posts-plan.md) it is stored under its poster and linked
   // to the tracked account, whose Tagged tab showed it.
   app.post(["/api/v1/tracking/jobs/:id/posts", "/api/v1/tracking/jobs/:id/tagged"], upload.any(), async (req, res) => {
@@ -1066,7 +1143,8 @@ export function registerTracking(app: Express) {
       const slides = files
         .filter((f) => /^slide_\d+$/.test(f.fieldname))
         .sort((a, b) => Number(a.fieldname.slice(6)) - Number(b.fieldname.slice(6)));
-      const stored = await applyPost(ctx, meta, slides, files.find((f) => f.fieldname === "video") ?? null, tagged ? { taggedAccountId: ctx.account.id } : {});
+      const videos = slides.map((_, i) => files.find((f) => f.fieldname === `video_${i}` || (i === 0 && f.fieldname === "video")) ?? null);
+      const stored = await applyPost(ctx, meta, slides, videos, tagged ? { taggedAccountId: ctx.account.id } : {});
       if (tagged) await linkTagged(ctx.account.id, [stored.postId]);
       res.status(stored.outcome === "stored" ? 201 : 200).json(stored);
     } catch (error) {

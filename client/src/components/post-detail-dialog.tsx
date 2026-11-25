@@ -21,6 +21,8 @@ import { SeenBy } from "@/components/stories-tab";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogTitle,
 } from "@/components/ui/dialog";
 
 interface MentionEntry {
@@ -38,7 +40,7 @@ function getMentionsForImage(raw: string | null | undefined, imageIndex: number)
   return [];
 }
 
-function isVideoUrl(url: string | null | undefined): boolean {
+export function isVideoUrl(url: string | null | undefined): boolean {
   if (!url) return false;
   const cleanUrl = url.split("?")[0].toLowerCase();
   return (
@@ -47,6 +49,28 @@ function isVideoUrl(url: string | null | undefined): boolean {
     cleanUrl.endsWith(".mov") ||
     url.startsWith("/api/prm-s3/media/")
   );
+}
+
+/** The video stored for a post, per slide: metadata.videoUrls, or videoUrl (the first slide's) on an older post. */
+function storedVideos(metadata: unknown): (string | null | undefined)[] {
+  const m = (metadata ?? {}) as { videoUrls?: unknown; videoUrl?: unknown };
+  if (Array.isArray(m.videoUrls)) return m.videoUrls as (string | null)[];
+  return typeof m.videoUrl === "string" ? [m.videoUrl] : [];
+}
+
+/**
+ * The video to play for slide `i` of a post, or null for a photo: the slide itself when it is a
+ * video, else the mp4 stored for it. The slide's own image is then the video's cover frame.
+ */
+export function slideVideo(post: Pick<SocialAccountPost, "content" | "metadata">, i: number): string | null {
+  const slide = safeJsonParse<string[]>(post.content, [])[i];
+  if (isVideoUrl(slide)) return slide;
+  return storedVideos(post.metadata)[i] || null;
+}
+
+/** Whether any slide of a post plays as a video (for a ▶ badge on its thumbnail). */
+export function postHasVideo(post: Pick<SocialAccountPost, "content" | "metadata" | "postType">): boolean {
+  return post.postType === "video" || storedVideos(post.metadata).some(Boolean) || safeJsonParse<string[]>(post.content, []).some(isVideoUrl);
 }
 
 interface PostDetailDialogProps {
@@ -82,28 +106,31 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
     const urls = safeJsonParse<string[]>(post.content, []);
     if (!Array.isArray(urls)) return;
     const videos: HTMLVideoElement[] = [];
-    for (const url of urls) {
-      if (!url || typeof url !== "string") continue;
-      if (isVideoUrl(url)) {
+    urls.forEach((url, i) => {
+      if (!url || typeof url !== "string") return;
+      const video = slideVideo(post, i);
+      if (video) {
         const v = document.createElement("video");
         v.preload = "auto";
         v.muted = true;
-        v.src = url;
+        v.src = video;
         videos.push(v);
-      } else {
+      }
+      // A video slide's own image is its cover frame, shown until the video plays.
+      if (!isVideoUrl(url)) {
         const sized = withImageSize(url, "max");
         if (sized) {
           new Image().src = sized;
         }
       }
-    }
+    });
     return () => {
       for (const v of videos) {
         v.removeAttribute("src");
         v.load();
       }
     };
-  }, [open, post.content]);
+  }, [open, post.content, post.metadata]);
 
   const { data: comments, isLoading: isLoadingComments } = useQuery<SocialPostCommentWithAccount[]>({
     queryKey: [`/api/social-account-posts/${post.id}/comments`],
@@ -154,7 +181,9 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
 
   const mentionsForCurrentImage = getMentionsForImage(post.mentionedAccounts, safeImageIndex);
   const currentSlide = slides?.find((s) => s.slide === safeImageIndex);
-  const currentIsVideo = isVideoUrl(images[safeImageIndex]);
+  const currentVideo = slideVideo(post, safeImageIndex);
+  // The cover frame behind a stored video (none when the slide itself is the video file).
+  const currentCover = isVideoUrl(images[safeImageIndex]) ? undefined : withImageSize(images[safeImageIndex], "max");
   const ocr = isOcrData(currentSlide?.ocrData) && currentSlide.ocrData.text?.trim() ? currentSlide.ocrData : null;
   const posters = postPosters(post);
 
@@ -192,6 +221,8 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
         className="max-w-none md:max-w-5xl w-full h-[100dvh] md:h-auto p-0 gap-0 overflow-hidden rounded-none [&>button:last-child]:z-30 [&>button:last-child]:text-white md:[&>button:last-child]:text-current"
         onKeyDown={handleKeyDown}
       >
+        <DialogTitle className="sr-only">Post details</DialogTitle>
+        <DialogDescription className="sr-only">Post media, caption, and details</DialogDescription>
         {/* Mobile: one vertical scroll, media first then text. Desktop: media | info side by side. */}
         <div className="flex flex-col md:flex-row h-full md:h-[85vh] md:min-h-[400px] md:max-h-[85vh] overflow-y-auto md:overflow-hidden">
           {/* Image/Video Section */}
@@ -205,18 +236,26 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
                 <PhotoFaces
                   slidesKey={postSlidesKey(post.id)}
                   slide={safeImageIndex}
-                  src={currentIsVideo ? undefined : withImageSize(images[safeImageIndex], "max")}
+                  src={currentCover}
                   imgClassName="max-w-full max-h-[60vh] md:max-h-[80vh] object-contain"
                   mentions={mentionsForCurrentImage}
                   show={showFaces}
-                  onShowChange={setShowFaces}
+                  onShowChange={(on) => {
+                    // A video's faces are on its cover frame: showing them pauses it and draws the boxes on the poster.
+                    if (on) videoRef.current?.pause();
+                    setShowFaces(on);
+                  }}
                   onNavigate={() => onOpenChange(false)}
                 >
-                  {currentIsVideo ? (
+                  {currentVideo ? (
                     <video
                       ref={videoRef}
-                      src={images[safeImageIndex]}
+                      key={currentVideo}
+                      src={currentVideo}
+                      poster={currentCover}
                       controls
+                      autoPlay
+                      playsInline
                       className="max-w-full max-h-[60vh] md:max-h-[80vh] object-contain block"
                       data-testid="video-post-detail"
                     />

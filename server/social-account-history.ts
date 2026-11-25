@@ -16,6 +16,7 @@ import type { DbExec } from "./centrifuge/db-exec";
 import { enqueueAccountChanges, enqueueFollowBatch } from "./centrifuge/account-commits";
 import { imageMediaOp } from "./centrifuge/commit-builder";
 import { isBannedImport } from "./centrifuge/bans-guard";
+import { recordProfileChangeEvents } from "./events";
 
 /**
  * Which directions a scrape actually captured.
@@ -168,6 +169,11 @@ export async function recordProfileImageChange(
       })
       .returning({ id: socialAccountHistory.id });
 
+    await recordProfileChangeEvents(tx, socialAccountId, {
+      historyId: entry.id,
+      image: { previousUrl: account.imageUrl, nextUrl: image.imageUrl, imageChange: image.imageChange },
+    });
+
     // Skipped when the outcome has no sha256: the original wasn't uploaded, so there is nothing to point at.
     const op = buildsCommit(opts) ? imageOpFor(image, account.imageSha256) : null;
     if (op) {
@@ -195,9 +201,15 @@ export async function recordPostsCapture(
   socialAccountId: string,
   posts: { added: string[]; deleted: string[] },
   source: ChangeSource,
-  opts: Pick<ChokeOptions, "origin" | "tx"> = {},
+  opts: Pick<ChokeOptions, "origin" | "tx" | "skipCommit"> & {
+    /** A pulled commit: stamped on the journal row (sub-plan 22). */
+    commitHash?: string;
+    authorInstance?: string;
+    authorNickname?: string | null;
+  } = {},
 ): Promise<void> {
-  // Posts commits are sub-plan 22; this only journals.
+  // Only journals. Post commits are built by the writers (centrifuge/post-commits.ts), one per post,
+  // so there is nothing to push here whether or not skipCommit is set.
   const exec = opts.tx ?? db;
   const [account] = await exec
     .select({ followers: socialAccounts.followersCount, following: socialAccounts.followingCount })
@@ -217,6 +229,9 @@ export async function recordPostsCapture(
     postsAdded: posts.added.length,
     postsDeleted: posts.deleted.length,
     delta: { postsAdded: posts.added, postsDeleted: posts.deleted },
+    ...(opts.commitHash ? { commitHash: opts.commitHash } : {}),
+    ...(opts.authorInstance ? { authorInstance: opts.authorInstance } : {}),
+    ...(opts.authorNickname ? { authorNickname: opts.authorNickname } : {}),
   });
 }
 
@@ -482,6 +497,17 @@ export async function applySnapshot(snap: IngestSnapshot & ChokeOptions): Promis
       })
       .returning();
 
+    // A first capture is first sight of the profile, not a change to it.
+    if (!isInitialCapture) {
+      await recordProfileChangeEvents(tx, snap.socialAccountId, {
+        historyId: entry.id,
+        bio: profileFieldsChanged.includes("bio") ? { previous: before.bio, next: p.bio ?? null } : undefined,
+        image: profileFieldsChanged.includes("image")
+          ? { previousUrl: before.imageUrl, nextUrl: p.image?.imageUrl ?? null, imageChange: p.image?.imageChange }
+          : undefined,
+      });
+    }
+
     // ── Neighbour counts and entries ──────────────────────────────────────────
     // Every account touched by this run has its counts moved here, and — outside an
     // initial capture — gets its own entry too, so a change is visible from both
@@ -735,6 +761,17 @@ export async function recordAccountProfileChanges(
         ...previousValues,
       })
       .returning({ id: socialAccountHistory.id });
+
+    // A hand edit is the user's own change; nothing to tell them about.
+    if (source !== "manual") {
+      await recordProfileChangeEvents(tx, socialAccountId, {
+        historyId: entry.id,
+        bio: profileFieldsChanged.includes("bio") ? { previous: existing.bio ?? null, next: changes.bio ?? null } : undefined,
+        image: profileFieldsChanged.includes("image")
+          ? { previousUrl: existing.imageUrl ?? null, nextUrl: changes.image?.imageUrl ?? null, imageChange: changes.image?.imageChange }
+          : undefined,
+      });
+    }
 
     if (changes.image?.sha256) {
       await tx.update(socialAccounts).set(imageShaColumns(changes.image)).where(eq(socialAccounts.id, socialAccountId));

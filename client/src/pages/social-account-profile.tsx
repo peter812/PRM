@@ -92,6 +92,11 @@ export default function SocialAccountProfile() {
   const [location, navigate] = useLocation();
   // The path alone misses a ?postId change on this same page, e.g. from the history tab.
   const search = useSearch();
+  // ?back=/path sends Back to the page that linked here (e.g. an event's panel); else the list.
+  const [backHref] = useState(() => {
+    const back = new URLSearchParams(window.location.search).get("back");
+    return back?.startsWith("/") && !back.startsWith("//") ? back : "/social-accounts";
+  });
   const { toast } = useToast();
   const VALID_TABS = ["account", "follow", "posts", "tagged", "stories", "faces", "messages", "connections", "history", "insights", "summary"];
 
@@ -695,7 +700,7 @@ export default function SocialAccountProfile() {
         <p className="text-muted-foreground mb-6">
           {error?.message || "An error occurred while fetching this social account"}
         </p>
-        <Button onClick={() => navigate("/social-accounts")} data-testid="button-back-to-list-error">
+        <Button onClick={() => navigate(backHref)} data-testid="button-back-to-list-error">
           <ArrowLeft className="h-4 w-4" />
           Back
         </Button>
@@ -710,7 +715,7 @@ export default function SocialAccountProfile() {
         <p className="text-muted-foreground mb-6">
           The social account you're looking for doesn't exist.
         </p>
-        <Button onClick={() => navigate("/social-accounts")} data-testid="button-back-to-list">
+        <Button onClick={() => navigate(backHref)} data-testid="button-back-to-list">
           <ArrowLeft className="h-4 w-4" />
           Back
         </Button>
@@ -805,7 +810,7 @@ export default function SocialAccountProfile() {
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => navigate("/social-accounts")}
+            onClick={() => navigate(backHref)}
             className="h-8 w-8 rounded-full shrink-0"
             data-testid="button-back"
           >
@@ -1888,13 +1893,19 @@ export default function SocialAccountProfile() {
                     const params = new URLSearchParams(window.location.search);
                     if (params.has("postId")) {
                       params.delete("postId");
+                      params.delete("image");
                       const searchStr = params.toString();
                       window.history.replaceState(null, "", `${window.location.pathname}${searchStr ? `?${searchStr}` : ""}`);
                     }
                   }
                 }}
                 post={selectedPost}
-                initialImageIndex={activeTab === "tagged" ? taggedSlide(selectedPost) : 0}
+                initialImageIndex={
+                  activeTab === "tagged"
+                    ? taggedSlide(selectedPost)
+                    // A search hit on one image of a post links ?postId=&image=N.
+                    : Number(new URLSearchParams(window.location.search).get("image")) || 0
+                }
                 onEdit={() => {
                   setIsPostDetailOpen(false);
                   setIsEditPostOpen(true);

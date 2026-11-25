@@ -1,11 +1,11 @@
 // Events route module - events.ts
 //
-// Read access plus seen/acknowledged marking for the events table, and the
-// Event Log demo's clear endpoint. Producers live in ../events.ts;
+// Read access plus seen/acknowledged marking for the events table. There is
+// deliberately no delete: events are history. Producers live in ../events.ts;
 // the AI-agent side is future work.
 import type { Express } from "express";
-import { desc, eq, sql } from "drizzle-orm";
-import { events } from "@shared/schema";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { EVENT_CATEGORIES, EVENT_SEVERITIES, events, socialAccountPosts, socialAccounts, type Event } from "@shared/schema";
 import { db } from "../db";
 import { requireAuth } from "../auth";
 import { logEntry } from "../events";
@@ -15,25 +15,86 @@ import { CF_EVENT_TYPES } from "../centrifuge/cf-events";
 const MARKS = { seen: "seenAt", acknowledged: "acknowledgedAt" } as const;
 
 export function registerRoutes(app: Express) {
-  // GET /api/events — every event, newest first; the client nests sub-events under parentEventId
+  // GET /api/events?category=social&severity=warning,critical&limit=&offset=
+  // Newest top-level events matching the filters (paged), followed by their
+  // sub-events; the client nests those under parentEventId.
   app.get("/api/events", requireAuth, async (req, res) => {
     try {
       const rawLimit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : NaN;
       const rawOffset = typeof req.query.offset === "string" ? parseInt(req.query.offset, 10) : NaN;
       const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 5000) : 200;
       const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+      const categories = listParam(req.query.category, EVENT_CATEGORIES);
+      const severities = listParam(req.query.severity, EVENT_SEVERITIES);
 
-      res.json(
-        await db
-          .select()
-          .from(events)
-          .orderBy(desc(events.createdAt))
-          .limit(limit)
-          .offset(offset),
-      );
+      const parents = await db
+        .select()
+        .from(events)
+        .where(
+          and(
+            isNull(events.parentEventId),
+            categories ? inArray(events.category, categories) : undefined,
+            severities ? inArray(events.severity, severities) : undefined,
+          ),
+        )
+        .orderBy(desc(events.createdAt))
+        .limit(limit)
+        .offset(offset);
+      const children = parents.length
+        ? await db
+            .select()
+            .from(events)
+            .where(inArray(events.parentEventId, parents.map((e) => e.id)))
+            .orderBy(desc(events.createdAt))
+        : [];
+      res.json([...parents, ...children]);
     } catch (error) {
       console.error("Error fetching events:", error);
       res.status(500).json({ error: "Failed to fetch events" });
+    }
+  });
+
+  // GET /api/events/:id — one event for the details panel, with its sub-events,
+  // parent, the usernames of the accounts it names and the posts it refers to.
+  app.get("/api/events/:id", requireAuth, async (req, res) => {
+    try {
+      const [event] = await db.select().from(events).where(eq(events.id, req.params.id));
+      if (!event) return res.status(404).json({ error: "Event not found" });
+      const subEvents = await db
+        .select()
+        .from(events)
+        .where(eq(events.parentEventId, event.id))
+        .orderBy(desc(events.createdAt));
+      const [parent] = event.parentEventId
+        ? await db.select().from(events).where(eq(events.id, event.parentEventId))
+        : [];
+
+      const accounts = event.socialAccountIds.length
+        ? await db
+            .select({ id: socialAccounts.id, username: socialAccounts.username })
+            .from(socialAccounts)
+            .where(inArray(socialAccounts.id, event.socialAccountIds))
+        : [];
+
+      const postIds = [...new Set([event, ...subEvents].flatMap(referencedPostIds))];
+      const postRows = postIds.length
+        ? await db
+            .select({
+              id: socialAccountPosts.id,
+              socialAccountId: socialAccountPosts.socialAccountId,
+              postType: socialAccountPosts.postType,
+              content: socialAccountPosts.content,
+              isDeleted: socialAccountPosts.isDeleted,
+            })
+            .from(socialAccountPosts)
+            .where(inArray(socialAccountPosts.id, postIds))
+        : [];
+      const posts = postRows.map(({ content, ...p }) => ({ ...p, image: firstImage(content) }));
+
+      res.json({ event, subEvents, parent: parent ?? null, accounts, posts });
+    } catch (error) {
+      console.error("Error fetching event:", error);
+      res.status(500).json({ error: "Failed to fetch event" });
     }
   });
 
@@ -72,15 +133,29 @@ export function registerRoutes(app: Express) {
       res.status(500).json({ error: "Failed to mark event" });
     }
   });
+}
 
-  // DELETE /api/demos/events — wipe the table so the demo can start over
-  app.delete("/api/demos/events", requireAuth, async (_req, res) => {
-    try {
-      await db.delete(events);
-      res.status(204).end();
-    } catch (error) {
-      console.error("Error clearing events:", error);
-      res.status(500).json({ error: "Failed to clear events" });
-    }
-  });
+/** A comma list query param narrowed to the allowed values; undefined means no filter. */
+function listParam<T extends string>(raw: unknown, allowed: readonly T[]): T[] | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  const picked = raw.split(",").filter((v): v is T => (allowed as readonly string[]).includes(v));
+  return picked.length ? picked : undefined;
+}
+
+/** Post ids an event's creation data names: `postId` for one post, `postIds` for a parent. */
+function referencedPostIds(e: Event): string[] {
+  const data = e.log[0]?.data as { postId?: unknown; postIds?: unknown } | undefined;
+  const ids = [data?.postId, ...(Array.isArray(data?.postIds) ? data.postIds : [])];
+  return ids.filter((id): id is string => typeof id === "string");
+}
+
+/** A post's `content` is a JSON array of image URLs; the first is its thumbnail. */
+function firstImage(content: string | null): string | null {
+  if (!content) return null;
+  try {
+    const urls = JSON.parse(content);
+    return Array.isArray(urls) && typeof urls[0] === "string" ? urls[0] : null;
+  } catch {
+    return null;
+  }
 }

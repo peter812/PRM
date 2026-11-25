@@ -7,6 +7,7 @@ import { cleanPhoneNumberForStorage, conversationParticipants, formatPhoneNumber
 import { AiConfigError, resolveModel } from "../ai/provider";
 import { guessNameFromMessages } from "../find-name-ai";
 import { optionalHttpUrlSchema } from "../url-validation";
+import { resolveMessageLink } from "../message-chunks";
 
 export function registerRoutes(app: any) {
   const router = Router();
@@ -17,6 +18,17 @@ export function registerRoutes(app: any) {
       return res.status(401).json({ error: "Unauthorized" });
     }
     next();
+  });
+
+  // Where a single message links to: the chat page plus that message (same shape as /api/message-chunks/:id).
+  router.get("/messages/:id/link", async (req, res) => {
+    try {
+      const link = await resolveMessageLink(req.params.id);
+      if (!link) return res.status(404).json({ error: "Message not found" });
+      res.json(link);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
   });
 
   // GET /api/conversations/paginated

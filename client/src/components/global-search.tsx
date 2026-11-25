@@ -691,11 +691,11 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
             if (e.key === "Escape") {
               deactivate();
             } else if (e.key === "Enter" && searchQuery.trim()) {
-              if (isSuperSearchActive && isSuperSearchReady) {
-                setIsOpen(false);
-                setIsSuperSearchActive(false);
-                setLocation(`/super-search?q=${encodeURIComponent(searchQuery.trim())}`);
-              }
+              // Enter opens the full search page; ✨ adds semantic hits there.
+              const ai = isSuperSearchActive && isSuperSearchReady ? "&ai=1" : "";
+              setIsOpen(false);
+              setIsSuperSearchActive(false);
+              setLocation(`/search?q=${encodeURIComponent(searchQuery.trim())}${ai}`);
             }
           }}
           data-testid="input-global-search"

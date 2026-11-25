@@ -13,6 +13,8 @@ export const STATE_KEYS = {
   serverPublicKey: "server_public_key",
   lastPushError: "last_push_error",
   lastPullError: "last_pull_error",
+  lastPushAt: "last_push_at",
+  lastPullAt: "last_pull_at",
   failingSince: "failing_since",
   hideBannedResults: "hide_banned_results",
   syncFailingEventId: "sync_failing_event_id",

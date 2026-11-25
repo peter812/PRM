@@ -6,19 +6,22 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
 import { socialAccountIssues, type IssueKind, type SocialAccountIssue } from "@shared/schema";
 import type { TrackingKind } from "@shared/interest-level";
+import { recordAccountIssueEvent } from "./events";
 
 export type Resolution = "renamed" | "recheck_ok" | "became_public" | "dismissed";
 
-/** A job hit a wall: open the issue for that kind, or bump the open one. */
+/** A job hit a wall: open the issue for that kind, or bump the open one. A newly opened issue also raises an event. */
 export async function raiseIssue(accountId: string, kind: IssueKind, job: { id: string; kind: TrackingKind }): Promise<void> {
-  await db
+  const [row] = await db
     .insert(socialAccountIssues)
     .values({ socialAccountId: accountId, kind, jobId: job.id, jobKind: job.kind })
     .onConflictDoUpdate({
       target: [socialAccountIssues.socialAccountId, socialAccountIssues.kind],
       targetWhere: sql`status = 'open'`,
       set: { timesSeen: sql`${socialAccountIssues.timesSeen} + 1`, lastSeenAt: new Date(), jobId: job.id, jobKind: job.kind },
-    });
+    })
+    .returning({ timesSeen: socialAccountIssues.timesSeen });
+  if (row?.timesSeen === 1) await recordAccountIssueEvent(accountId, kind, job);
 }
 
 /** A job on this account got through: close the open issues that proves wrong. */

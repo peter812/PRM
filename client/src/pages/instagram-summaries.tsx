@@ -210,10 +210,14 @@ export default function InstagramSummariesPage() {
   });
 
   const retryQueueMutation = useMutation({
-    mutationFn: async () => (await apiRequest("POST", "/api/summary-queue/retry-failed")).json(),
-    onSuccess: () => {
+    mutationFn: async () =>
+      (await apiRequest("POST", "/api/summary-queue/retry-failed")).json() as Promise<{ retried: number }>,
+    onSuccess: ({ retried }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/summary-queue"] });
-      toast({ title: "Retrying failed summary jobs" });
+      toast({ title: `Retrying ${retried} failed summary job(s)` });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Failed to retry summary jobs", description: apiErrorMessage(err), variant: "destructive" });
     },
   });
 

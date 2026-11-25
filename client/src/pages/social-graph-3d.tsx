@@ -5,7 +5,7 @@ import ForceGraph3D from "@/lib/force-graph-3d";
 import * as THREE from "three";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Settings, X, Filter, Palette, Users, Gauge, ChevronDown, ChevronRight } from "lucide-react";
+import { Menu, X, Filter, Palette, Users, Gauge, ChevronDown, ChevronRight } from "lucide-react";
 import { useLocation } from "wouter";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -532,7 +532,15 @@ function SocialGraphContent({
   });
 
   const allSocialAccounts = socialAccounts || [];
-  const selectedAccount = selectedAccountId ? allSocialAccounts.find(a => a.id === selectedAccountId) : null;
+  // /api/social-accounts is paginated (first 100), so most graph nodes aren't in
+  // it — fetch the selected account directly when the list doesn't have it.
+  const listedSelectedAccount = selectedAccountId ? allSocialAccounts.find(a => a.id === selectedAccountId) : undefined;
+  const { data: fetchedSelectedAccount } = useQuery<SocialAccountWithCurrentProfile>({
+    queryKey: ["/api/social-accounts", selectedAccountId],
+    enabled: !!selectedAccountId && !listedSelectedAccount,
+  });
+  const selectedAccount = listedSelectedAccount
+    ?? (fetchedSelectedAccount?.id === selectedAccountId ? fetchedSelectedAccount : null);
   const selectedAccountType = selectedAccount?.typeId && socialAccountTypes ? socialAccountTypes.find(t => t.id === selectedAccount.typeId) : null;
 
   // Owner info comes from the social-graph response payload — no extra round-trip.
@@ -1710,7 +1718,7 @@ function SocialGraphContent({
             onClick={() => setIsOptionsOpen(!isOptionsOpen)}
             data-testid="button-settings"
           >
-            <Settings className="h-5 w-5" />
+            <Menu className="h-5 w-5" />
           </Button>
         </div>
       </div>

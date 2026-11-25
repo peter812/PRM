@@ -12,6 +12,7 @@ import type { DbExec } from "./db-exec";
 import { slugToTypeId } from "./fields-map";
 import { matchAccount } from "./match";
 import { applyRemoteMerge, applyRemoteUnmerge } from "./merge-commits";
+import { commitAccountId, getPullPolicy, pullPolicyAllows } from "./policies";
 import { applyHighlightCommit, applyPostCommit } from "./posts-apply";
 import { startSseClient } from "./sse-client";
 import { STATE_KEYS, getNumberState, setState } from "./state";
@@ -47,7 +48,12 @@ function isTransient(err: unknown): boolean {
   );
 }
 
-export function resetPullWorkerForTests(): void {
+/** Bumped by stopPullWorker so a cycle still in flight does not schedule the next one. */
+let generation = 0;
+
+/** Stops the timers and the event stream (settings page save, remove, or turn off). */
+export function stopPullWorker(): void {
+  generation += 1;
   if (pullTimer) clearTimeout(pullTimer);
   if (alertsTimer) clearInterval(alertsTimer);
   if (sweepTimer) clearInterval(sweepTimer);
@@ -61,6 +67,8 @@ export function resetPullWorkerForTests(): void {
   backoffMs = 0;
 }
 
+export const resetPullWorkerForTests = stopPullWorker;
+
 export function startPullWorker(): void {
   if (!centrifugeEnabled() || pullTimer) return;
 
@@ -73,7 +81,9 @@ export function startPullWorker(): void {
     },
   );
 
+  const gen = generation;
   const schedulePull = () => {
+    if (gen !== generation) return;
     const delay = getCentrifugeConfig().pullIntervalMs + backoffMs;
     pullTimer = setTimeout(async () => {
       try {
@@ -102,9 +112,7 @@ export function startPullWorker(): void {
 }
 
 async function isCommitBlocked(c: StoredCommit): Promise<boolean> {
-  const acctCfId =
-    c.accountId ??
-    (c.entityType === "social_account" || c.entityType === "follow_batch" ? c.entityId : null);
+  const acctCfId = commitAccountId(c);
 
   if (acctCfId && (await isBlocked(acctCfId))) {
     return true;
@@ -173,6 +181,11 @@ async function dispatchCommit(tx: DbExec, c: StoredCommit, createdStubs: string[
 async function runCycle(): Promise<number> {
   if (!centrifugeEnabled()) return 0;
 
+  // Pull policy "none": don't pull. DECISION: the cursor stays put, so switching back later catches up on
+  // what was committed meanwhile (the other policies skip commits for good, like blocked ones).
+  const pullPolicy = await getPullPolicy();
+  if (pullPolicy === "none") return 0;
+
   const myUuid = getCentrifugeConfig().instanceUuid;
   let totalApplied = 0;
 
@@ -217,11 +230,15 @@ async function runCycle(): Promise<number> {
       }
 
       try {
+        let applied = false;
         await db.transaction(async (tx) => {
-          await dispatchCommit(tx, c, createdStubs);
+          if (await pullPolicyAllows(tx, c, pullPolicy)) {
+            await dispatchCommit(tx, c, createdStubs);
+            applied = true;
+          }
           await setState(STATE_KEYS.lastPulledSeq, String(c.seq), tx);
         });
-        totalApplied += 1;
+        if (applied) totalApplied += 1;
       } catch (err) {
         const msg = errMessage(err);
         pullLog(`commit seq=${c.seq} (${c.hash}) failed to apply: ${msg}`);

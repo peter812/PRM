@@ -197,6 +197,10 @@ export async function setPrmS3Config(config: {
   presignedUrlCacheWindow = "";
   signingKeyCache.clear();
   healthCache = null;
+  refsInfoCache = null;
+  refsInfoInFlight = null;
+  refsInfoGeneration++;
+  recentUploadedRefs.clear();
 }
 
 /**
@@ -479,6 +483,347 @@ export async function cancelPrmS3Backup(): Promise<void> {
   await prmS3BackupRequest("POST", "cancel");
 }
 
+// ── Content refs (PRM-S3 §4.2 extension) ──
+
+export type PrmS3RefsInfo = {
+  version: number;
+  maxExpirySeconds: number;
+  buckets: Record<string, { dedupGroup: string }>;
+};
+
+export class RefError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, status: number, message?: string) {
+    super(message || code);
+    this.name = "RefError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export type MintedContentRef = {
+  ref: string;
+  sha256: string;
+  size: number;
+  contentType: string;
+  expiresAt: Date;
+};
+
+type SignedRequestOptions = {
+  method: "GET" | "POST" | "PUT";
+  path: string;
+  query?: Array<[string, string]>;
+  headers?: Record<string, string>;
+  signedExtraHeaders?: string[];
+  timeoutMs?: number;
+};
+
+async function signedPrmS3Request(
+  cfg: PrmS3Config,
+  opts: SignedRequestOptions,
+): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
+  const base = new URL(normalizeEndpointUrl(cfg.endpoint, "http"));
+  const canonicalUri = `${base.pathname.replace(/\/+$/, "")}${opts.path}`;
+  const canonicalQuery = (opts.query ?? [])
+    .slice()
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${uriEncode(k)}=${uriEncode(v)}`)
+    .join("&");
+
+  const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+  const scopeDate = amzDate.slice(0, 8);
+  const scope = `${scopeDate}/${cfg.region}/s3/aws4_request`;
+  const payloadHash = sha256Hex("");
+
+  const headersToSign: Record<string, string> = {
+    host: base.host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+  };
+  for (const name of opts.signedExtraHeaders ?? []) {
+    const lower = name.toLowerCase();
+    const val = opts.headers?.[lower];
+    if (val !== undefined) {
+      headersToSign[lower] = val;
+    }
+  }
+
+  const sortedHeaderNames = Object.keys(headersToSign).sort();
+  const signedHeaders = sortedHeaderNames.join(";");
+  const canonicalHeaders = sortedHeaderNames.map((k) => `${k}:${headersToSign[k].trim()}\n`).join("");
+  const canonicalRequest = [
+    opts.method,
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
+  const signature = crypto
+    .createHmac("sha256", getSigningKey(cfg.secretAccessKey, scopeDate, cfg.region))
+    .update(stringToSign)
+    .digest("hex");
+
+  const { request } = base.protocol === "https:" ? await import("node:https") : await import("node:http");
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        method: opts.method,
+        protocol: base.protocol,
+        hostname: base.hostname,
+        port: base.port || undefined,
+        path: canonicalQuery ? `${canonicalUri}?${canonicalQuery}` : canonicalUri,
+        timeout: opts.timeoutMs ?? 15_000,
+        headers: {
+          ...opts.headers,
+          "x-amz-date": amzDate,
+          "x-amz-content-sha256": payloadHash,
+          authorization: `AWS4-HMAC-SHA256 Credential=${cfg.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+          "content-length": "0",
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+            headers: res.headers,
+          });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error(`PRM-S3 ${opts.method} ${opts.path} timed out`)));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+function parseS3XmlError(body: string, status: number): { code: string; message: string } {
+  const code = body.match(/<Code>([\s\S]*?)<\/Code>/)?.[1]?.trim() || `HTTP_${status}`;
+  const message = body.match(/<Message>([\s\S]*?)<\/Message>/)?.[1]?.trim() || body.trim() || `HTTP ${status}`;
+  return { code, message };
+}
+
+// An answer from PRM-S3 (including "no refs here") is kept 5 min; a network or
+// parse failure only 30 s, so a blip doesn't turn refs off for long.
+const REFS_INFO_CACHE_MS = 5 * 60 * 1000;
+const REFS_INFO_ERROR_CACHE_MS = 30 * 1000;
+let refsInfoCache: { at: number; ttlMs: number; result: PrmS3RefsInfo | null } | null = null;
+// One probe at a time: concurrent callers on a cold cache share it.
+let refsInfoInFlight: Promise<PrmS3RefsInfo | null> | null = null;
+// Bumped by setPrmS3Config so a probe started under the old config can't
+// write its answer into the new config's cache.
+let refsInfoGeneration = 0;
+
+async function fetchPrmS3RefsInfo(): Promise<{ result: PrmS3RefsInfo | null; ttlMs: number }> {
+  try {
+    const cfg = await getPrmS3Config();
+    if (!cfg.isConfigured) return { result: null, ttlMs: REFS_INFO_CACHE_MS };
+    const res = await signedPrmS3Request(cfg, {
+      method: "GET",
+      path: "/_ref/info",
+      timeoutMs: 10_000,
+    });
+    if (res.status < 200 || res.status >= 300) {
+      // A 4xx (no route, refs off) is a settled answer; a 5xx is transient.
+      return { result: null, ttlMs: res.status >= 500 ? REFS_INFO_ERROR_CACHE_MS : REFS_INFO_CACHE_MS };
+    }
+    const parsed = JSON.parse(res.body) as Partial<PrmS3RefsInfo> | null;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.version === "number" &&
+      typeof parsed.maxExpirySeconds === "number" &&
+      parsed.buckets &&
+      typeof parsed.buckets === "object" &&
+      !Array.isArray(parsed.buckets)
+    ) {
+      return { result: parsed as PrmS3RefsInfo, ttlMs: REFS_INFO_CACHE_MS };
+    }
+    return { result: null, ttlMs: REFS_INFO_ERROR_CACHE_MS };
+  } catch {
+    return { result: null, ttlMs: REFS_INFO_ERROR_CACHE_MS };
+  }
+}
+
+/** PRM-S3's `/_ref/info`, or null when refs are unavailable. Never throws. */
+export async function prmS3RefsInfo(forceRefresh = false): Promise<PrmS3RefsInfo | null> {
+  if (!forceRefresh) {
+    if (refsInfoCache && Date.now() - refsInfoCache.at < refsInfoCache.ttlMs) return refsInfoCache.result;
+    if (refsInfoInFlight) return refsInfoInFlight;
+  }
+
+  const generation = refsInfoGeneration;
+  const probe: Promise<PrmS3RefsInfo | null> = fetchPrmS3RefsInfo()
+    .then(({ result, ttlMs }) => {
+      if (generation === refsInfoGeneration) refsInfoCache = { at: Date.now(), ttlMs, result };
+      return result;
+    })
+    .finally(() => {
+      if (refsInfoInFlight === probe) refsInfoInFlight = null;
+    });
+  refsInfoInFlight = probe;
+  return probe;
+}
+
+export function refsEnabledFor(info: PrmS3RefsInfo | null, bucket: string): boolean {
+  return Boolean(info?.buckets?.[bucket]?.dedupGroup);
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+// Refs are opaque (cr1 today, maybe cr2 later); only the charset is checked so
+// a malformed value can't smuggle anything into a header.
+const CONTENT_REF_RE = /^[A-Za-z0-9._-]{1,256}$/;
+// Answers from a PRM-S3 that predates refs, or a POST it doesn't route.
+const REF_UNSUPPORTED_CODES = new Set(["ContentRefNotSupported", "NotImplemented", "MethodNotAllowed"]);
+// Same allowlist as the pull path in centrifuge/media-jobs.ts.
+const REDEEM_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4"]);
+
+/** A key this app writes, as the ref endpoints accept it; throws RefError otherwise. */
+function refObjectKey(keyOrUrl: string): string {
+  const key = normalizePrmS3Key(keyOrUrl);
+  if (key.includes("..") || !STORAGE_KEY_PREFIXES.some((p) => key.startsWith(p)) || key.length <= key.indexOf("/") + 1) {
+    throw new RefError("InvalidKey", 0, `Not a PRM-S3 storage key: ${key.slice(0, 80)}`);
+  }
+  return key;
+}
+
+/** signedPrmS3Request with transport failures turned into RefError. */
+async function refRequest(
+  cfg: PrmS3Config,
+  opts: SignedRequestOptions,
+): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
+  try {
+    return await signedPrmS3Request(cfg, opts);
+  } catch (err) {
+    throw new RefError("RequestFailed", 0, err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * Mints a ref for the stored object at `key`. Null when refs can't be used for
+ * it (ContentRefNotSupported, missing object or content, a PRM-S3 without
+ * refs); throws RefError on anything else (AccessDenied, network, bad answer).
+ */
+export async function mintContentRef(
+  key: string,
+  opts?: { aud?: string; expiresSec?: number },
+): Promise<MintedContentRef | null> {
+  const cfg = await getPrmS3Config();
+  if (!cfg.isConfigured) return null;
+
+  const normalizedKey = refObjectKey(key);
+  const bucket = bucketForKey(cfg, normalizedKey);
+  const aud = opts?.aud ?? "*";
+  const expiresSec = opts?.expiresSec ?? 300;
+  const path = `/${[bucket, ...normalizedKey.split("/")].map(uriEncode).join("/")}`;
+
+  const res = await refRequest(cfg, {
+    method: "POST",
+    path,
+    query: [
+      ["ref", ""],
+      ["aud", aud],
+      ["expires", String(expiresSec)],
+    ],
+  });
+
+  if (res.status >= 200 && res.status < 300) {
+    let data: Partial<{ ref: string; sha256: string; size: number; contentType: string; expiresAt: string }> | null;
+    try {
+      data = JSON.parse(res.body);
+    } catch {
+      data = null;
+    }
+    const expiresAt = typeof data?.expiresAt === "string" ? new Date(data.expiresAt) : null;
+    if (
+      !data ||
+      typeof data.ref !== "string" ||
+      !CONTENT_REF_RE.test(data.ref) ||
+      typeof data.sha256 !== "string" ||
+      !SHA256_HEX_RE.test(data.sha256) ||
+      typeof data.size !== "number" ||
+      !expiresAt ||
+      Number.isNaN(expiresAt.getTime())
+    ) {
+      throw new RefError("InvalidResponse", res.status, "PRM-S3 answered the ref mint with an unexpected body");
+    }
+    return {
+      ref: data.ref,
+      sha256: data.sha256.toLowerCase(),
+      size: data.size,
+      contentType: typeof data.contentType === "string" ? data.contentType : "application/octet-stream",
+      expiresAt,
+    };
+  }
+
+  if (res.status === 404 || res.status === 405 || res.status === 501) return null;
+  const { code, message } = parseS3XmlError(res.body, res.status);
+  if (REF_UNSUPPORTED_CODES.has(code)) return null;
+  throw new RefError(code, res.status, message);
+}
+
+/**
+ * Stores `ref`'s content at `key` without moving bytes (PUT, empty body,
+ * signed x-prm-content-ref). Returns the same `/api/prm-s3/<key>` URL the
+ * upload functions return; throws RefError on any failure.
+ */
+export async function redeemContentRef(p: {
+  ref: string;
+  key: string;
+  sha256?: string;
+  contentType?: string;
+}): Promise<string> {
+  const cfg = await getPrmS3Config();
+  if (!cfg.isConfigured) throw new RefError("NotConfigured", 0, "PRM-S3 is not configured");
+  if (!CONTENT_REF_RE.test(p.ref)) throw new RefError("InvalidContentRef", 0, "Malformed content ref");
+  const key = refObjectKey(p.key);
+  const bucket = bucketForKey(cfg, key);
+  const path = `/${[bucket, ...key.split("/")].map(uriEncode).join("/")}`;
+
+  const headers: Record<string, string> = {
+    "x-prm-content-ref": p.ref,
+  };
+  const signedExtraHeaders = ["x-prm-content-ref"];
+
+  if (p.sha256) {
+    if (!SHA256_HEX_RE.test(p.sha256)) throw new RefError("InvalidDigest", 0, "sha256 must be 64 hex characters");
+    // S3 checksum headers carry the raw 32 digest bytes in base64.
+    headers["x-amz-checksum-sha256"] = Buffer.from(p.sha256, "hex").toString("base64");
+    signedExtraHeaders.push("x-amz-checksum-sha256");
+  }
+  if (p.contentType) {
+    // The type lands on the CDN as the object's Content-Type, and callers pass
+    // values from Centrifuge: only media types this app serves get through.
+    const contentType = p.contentType.trim().toLowerCase();
+    if (!REDEEM_CONTENT_TYPES.has(contentType)) {
+      throw new RefError("InvalidArgument", 0, `Content type not allowed for a redeem: ${contentType.slice(0, 60)}`);
+    }
+    headers["content-type"] = contentType;
+  }
+
+  const res = await refRequest(cfg, {
+    method: "PUT",
+    path,
+    headers,
+    signedExtraHeaders,
+  });
+
+  if (res.status >= 200 && res.status < 300) {
+    // The key now holds different content than anything uploaded there earlier.
+    recentUploadedRefs.delete(key);
+    return `/api/prm-s3/${key}`;
+  }
+
+  const { code, message } = parseS3XmlError(res.body, res.status);
+  throw new RefError(code, res.status, message);
+}
+
 export async function copyPrmS3ObjectInPlace(key: string, contentType: string = "image/jpeg"): Promise<void> {
   const { client, cfg } = await getPrmS3Client();
   const bucket = bucketForKey(cfg, key);
@@ -491,6 +836,7 @@ export async function copyPrmS3ObjectInPlace(key: string, contentType: string = 
       ContentType: contentType,
     }),
   );
+  recentUploadedRefs.delete(key);
 }
 
 export async function isPrmS3VariantBaked(key: string, size: ImageSize = 64): Promise<{ baked: boolean; contentType: string }> {
@@ -643,12 +989,129 @@ export async function checkPrmS3Health(): Promise<{ ok: boolean; message: string
   return result;
 }
 
-async function putObject(kind: UploadKind, buffer: Buffer, originalFilename: string, mimeType: string, category?: ImageCategory): Promise<string> {
+/**
+ * A ref returned by mint-on-upload, held in memory only (plan CR11). `size`
+ * and `contentType` describe the bytes as stored; they are set only when
+ * PRM-S3 stored exactly what was uploaded (the ref's sha256 matches the
+ * upload). After a conversion (e.g. WebP) they are left out and a push mints.
+ */
+export type UploadedRef = { ref: string; sha256: string; expiresAt: Date; size?: number; contentType?: string };
+
+const RECENT_UPLOADED_REFS_MAX = 10_000;
+const recentUploadedRefs = new Map<string, UploadedRef>();
+
+function headerValue(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const raw = headers[name] ?? headers[name.toLowerCase()];
+  if (Array.isArray(raw)) return raw[0];
+  return typeof raw === "string" ? raw : undefined;
+}
+
+function parseUploadedRef(ref: string, expiresHeader?: string): UploadedRef | undefined {
+  // The upload response carries no sha256, so it is read from the ref's cr1
+  // layout (plan §4.1); an unknown layout just means "no ref", and the push mints.
+  if (!CONTENT_REF_RE.test(ref)) return undefined;
+  const parts = ref.split(".");
+  if (parts.length !== 4 || parts[0] !== "cr1") return undefined;
+  let sha256: string;
+  try {
+    const buf = Buffer.from(parts[1], "base64url");
+    if (buf.length !== 32) return undefined;
+    sha256 = buf.toString("hex");
+  } catch {
+    return undefined;
+  }
+  let expiresAt: Date | undefined;
+  if (expiresHeader) {
+    const parsed = new Date(expiresHeader);
+    if (!Number.isNaN(parsed.getTime())) expiresAt = parsed;
+  }
+  if (!expiresAt) {
+    const expSec = parseInt(parts[2], 36);
+    if (Number.isFinite(expSec) && expSec > 0) {
+      expiresAt = new Date(expSec * 1000);
+    }
+  }
+  if (!expiresAt) return undefined;
+  return { ref, sha256, expiresAt };
+}
+
+function cacheUploadedRef(key: string, uploadedRef: UploadedRef): void {
+  if (recentUploadedRefs.has(key)) {
+    recentUploadedRefs.delete(key);
+  } else if (recentUploadedRefs.size >= RECENT_UPLOADED_REFS_MAX) {
+    const oldest = recentUploadedRefs.keys().next().value;
+    if (oldest !== undefined) recentUploadedRefs.delete(oldest);
+  }
+  recentUploadedRefs.set(key, uploadedRef);
+}
+
+export function getRecentUploadedRef(keyOrLocation: string): UploadedRef | undefined {
+  const key = keyFromLocation(keyOrLocation) ?? normalizePrmS3Key(keyOrLocation);
+  const entry = recentUploadedRefs.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt.getTime() <= Date.now()) {
+    recentUploadedRefs.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+async function putObjectWithRef(
+  kind: UploadKind,
+  buffer: Buffer,
+  originalFilename: string,
+  mimeType: string,
+  category?: ImageCategory,
+): Promise<{ url: string; key: string; ref?: UploadedRef }> {
   const { key } = newUploadName(kind, originalFilename, mimeType, category, buffer);
   const { client, cfg } = await getPrmS3Client();
   const bucket = await bucketForWrite(client, cfg, key);
-  await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: buffer, ContentType: mimeType }));
-  return `/api/prm-s3/${key}`;
+  const cmd = new PutObjectCommand({ Bucket: bucket, Key: key, Body: buffer, ContentType: mimeType });
+
+  let responseHeaders: Record<string, string | string[] | undefined> | undefined;
+  cmd.middlewareStack.add(
+    (next) => async (args) => {
+      const req = (args as { request?: { headers?: Record<string, string> } }).request;
+      if (req?.headers) {
+        req.headers["x-prm-mint-ref"] = "*";
+      }
+      const result = await next(args);
+      responseHeaders = (result as { response?: { headers?: Record<string, string | string[] | undefined> } })?.response?.headers;
+      return result;
+    },
+    { step: "build", name: "prmMintContentRef" },
+  );
+
+  await client.send(cmd);
+
+  let uploadedRef: UploadedRef | undefined;
+  const refError = headerValue(responseHeaders, "x-prm-content-ref-error");
+  const refHeader = headerValue(responseHeaders, "x-prm-content-ref");
+  if (!refError && refHeader) {
+    const expiresHeader = headerValue(responseHeaders, "x-prm-content-ref-expires");
+    uploadedRef = parseUploadedRef(refHeader, expiresHeader);
+    if (uploadedRef && crypto.createHash("sha256").update(buffer).digest("hex") === uploadedRef.sha256) {
+      uploadedRef = { ...uploadedRef, size: buffer.length, contentType: mimeType };
+    }
+    if (uploadedRef) {
+      cacheUploadedRef(key, uploadedRef);
+    }
+  }
+
+  return {
+    url: `/api/prm-s3/${key}`,
+    key,
+    ...(uploadedRef ? { ref: uploadedRef } : {}),
+  };
+}
+
+async function putObject(kind: UploadKind, buffer: Buffer, originalFilename: string, mimeType: string, category?: ImageCategory): Promise<string> {
+  const { url } = await putObjectWithRef(kind, buffer, originalFilename, mimeType, category);
+  return url;
 }
 
 export function uploadImageToPrmS3(buffer: Buffer, originalFilename: string, mimeType: string): Promise<string> {
@@ -672,6 +1135,22 @@ export function uploadProfileImage(buffer: Buffer, filename: string, mime: strin
   return putObject("image", buffer, filename, mime, "profile");
 }
 
+export function uploadProfileImageWithRef(
+  buffer: Buffer,
+  filename: string,
+  mime: string,
+): Promise<{ url: string; key: string; ref?: UploadedRef }> {
+  return putObjectWithRef("image", buffer, filename, mime, "profile");
+}
+
+export function uploadMediaWithRef(
+  buffer: Buffer,
+  filename: string,
+  mime: string,
+): Promise<{ url: string; key: string; ref?: UploadedRef }> {
+  return putObjectWithRef("media", buffer, filename, mime);
+}
+
 export async function putPrmS3Object(keyOrUrl: string, buffer: Buffer, mimeType: string): Promise<string> {
   const key = normalizePrmS3Key(keyOrUrl);
   if (key.includes("..") || !STORAGE_KEY_PREFIXES.some((p) => key.startsWith(p))) {
@@ -680,6 +1159,7 @@ export async function putPrmS3Object(keyOrUrl: string, buffer: Buffer, mimeType:
   const { client, cfg } = await getPrmS3Client();
   const bucket = await bucketForWrite(client, cfg, key);
   await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: buffer, ContentType: mimeType }));
+  recentUploadedRefs.delete(key); // an earlier upload's ref is for the old bytes
   return `/api/prm-s3/${key}`;
 }
 
@@ -717,6 +1197,101 @@ export function normalizePrmS3Key(keyOrUrl: string): string {
   return match ? `${match[1]}/${match[2]}` : keyOrUrl;
 }
 
+const KEY_FOLDER_RE = /^(images|profiles|posts|stories|media|faces|references)$/;
+
+/** `folder/name` when name (URL-decoded if asked) is one safe path segment. */
+function safeStorageKey(folder: string, rawName: string, decode: boolean): string | null {
+  if (!KEY_FOLDER_RE.test(folder)) return null;
+  let name = rawName;
+  if (decode) {
+    try {
+      name = decodeURIComponent(rawName);
+    } catch {
+      return null;
+    }
+  }
+  if (!name || name.includes("..") || /[\/\\\u0000-\u001f\u007f]/.test(name)) return null;
+  return `${folder}/${name}`;
+}
+
+/** Hosts (with port) PRM-S3 is reached at: both configured endpoints and the historical defaults. */
+function knownPrmS3Hosts(): Set<string> {
+  const hosts = new Set<string>(["localhost:9000", "127.0.0.1:9000"]);
+  for (const ep of [
+    PRM_S3_DEFAULTS.ENDPOINT,
+    PRM_S3_DEFAULTS.PUBLIC_ENDPOINT,
+    lastKnownConfig?.endpoint || "",
+    lastKnownConfig?.publicEndpoint || "",
+  ]) {
+    if (!ep) continue;
+    try {
+      hosts.add(new URL(normalizeEndpointUrl(ep, "http")).host.toLowerCase());
+    } catch {
+      // Unparseable endpoint: nothing to match.
+    }
+  }
+  return hosts;
+}
+
+/**
+ * The PRM-S3 key a stored location points at: the inverse of the URLs the
+ * upload functions return. Accepts `/api/prm-s3/<key>`, a bare key, and
+ * absolute (optionally presigned, `?s=` sized) URLs on a PRM-S3 endpoint in
+ * path style (`host[/base]/<bucket>/<key>`) or virtual-host style
+ * (`<bucket>.host/<key>`). Absolute URLs must name the bucket this config maps
+ * the key to, so another bucket on a shared server is never mistaken for ours.
+ * Null for anything else: foreign hosts, unknown folders, `..` or encoded `/`.
+ */
+export function keyFromLocation(location: string): string | null {
+  if (!location) return null;
+
+  if (location.startsWith("/api/prm-s3/")) {
+    const m = location.match(/^\/api\/prm-s3\/([^/?#]+)\/([^/?#]+)(?=[?#]|$)/);
+    return m ? safeStorageKey(m[1], m[2], true) : null;
+  }
+
+  if (!location.includes("://")) {
+    if (location.startsWith("/")) return null;
+    const m = location.match(/^([^/?#]+)\/([^/?#]+)(?=[?#]|$)/);
+    return m ? safeStorageKey(m[1], m[2], false) : null;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return null;
+  const cfg = lastKnownConfig;
+  if (!cfg) return null; // can't tell our bucket from another's
+
+  const host = url.host.toLowerCase();
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  const key = safeStorageKey(segments[segments.length - 2], segments[segments.length - 1], true);
+  if (!key) return null;
+
+  const known = knownPrmS3Hosts();
+  let bucket: string | null = null;
+  if (known.has(host)) {
+    if (segments.length < 3) return null;
+    try {
+      bucket = decodeURIComponent(segments[segments.length - 3]);
+    } catch {
+      return null;
+    }
+  } else {
+    for (const h of Array.from(known)) {
+      if (host.endsWith(`.${h}`)) {
+        bucket = host.slice(0, -(h.length + 1));
+        break;
+      }
+    }
+  }
+  return bucket !== null && bucket === bucketForKey(cfg, key) ? key : null;
+}
+
 export async function deleteImageFromPrmS3(imageUrl: string): Promise<void> {
   const key = normalizePrmS3Key(imageUrl);
   if (key.includes("..") || !STORAGE_KEY_PREFIXES.some(p => key.startsWith(p))) {
@@ -727,6 +1302,7 @@ export async function deleteImageFromPrmS3(imageUrl: string): Promise<void> {
     Bucket: bucketForKey(cfg, key),
     Key: key,
   }));
+  recentUploadedRefs.delete(key);
 }
 
 export async function deleteMediaFromPrmS3(mediaUrl: string): Promise<void> {
@@ -739,6 +1315,7 @@ export async function deleteMediaFromPrmS3(mediaUrl: string): Promise<void> {
     Bucket: bucketForKey(cfg, key),
     Key: key,
   }));
+  recentUploadedRefs.delete(key);
 }
 
 /** Every object key in PRM-S3 under prefixes (defaults to STORAGE_KEY_PREFIXES), each read from its bucket. */
@@ -762,6 +1339,7 @@ export async function deletePrmS3ObjectKey(key: string): Promise<void> {
   }
   const { client, cfg } = await getPrmS3Client();
   await client.send(new DeleteObjectCommand({ Bucket: bucketForKey(cfg, key), Key: key }));
+  recentUploadedRefs.delete(key);
 }
 
 export async function getPrmS3ObjectStream(keyOrUrl: string): Promise<{

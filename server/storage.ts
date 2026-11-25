@@ -170,6 +170,8 @@ import { syncEntityInBackground, deleteEntityVector, removeAccountPostVectorsInB
 import { scheduleRechunk, removeConversationVectorsInBackground } from "./message-chunks";
 import { sseManager } from "./middleware/sse";
 import { afterAccountInsert } from "./centrifuge/writers";
+import { centrifugeEnabled } from "./centrifuge/config";
+import { enqueuePostChanges, loadPostState } from "./centrifuge/post-commits";
 
 const ME_PERSON_ID_KEY = "me_person_id";
 
@@ -2610,7 +2612,7 @@ export class DatabaseStorage implements IStorage {
       db.select({ id: socialProfileVersions.id, imageUrl: socialProfileVersions.imageUrl }).from(socialProfileVersions),
       db.select({ id: socialAccountHistory.id, previousImageUrl: socialAccountHistory.previousImageUrl }).from(socialAccountHistory),
       db.select({ id: faces.id, s3Url: faces.s3Url }).from(faces),
-      db.select({ id: socialAccountPosts.id, content: socialAccountPosts.content, videoUrl: sql<string | null>`${socialAccountPosts.metadata}->>'videoUrl'` }).from(socialAccountPosts),
+      db.select({ id: socialAccountPosts.id, content: socialAccountPosts.content, videoUrl: sql<string | null>`${socialAccountPosts.metadata}->>'videoUrl'`, videoUrls: sql<(string | null)[] | null>`${socialAccountPosts.metadata}->'videoUrls'` }).from(socialAccountPosts),
     ]);
 
     for (const row of peopleRows) {
@@ -2646,7 +2648,7 @@ export class DatabaseStorage implements IStorage {
     }
 
     // Posts hold a JSON array of image urls in `content` and an optional
-    // video url under metadata.videoUrl; report one entry per url.
+    // video urls under metadata.videoUrls (per slide) and videoUrl (the first slide's); report one entry per url.
     for (const row of postRows) {
       if (row.content) {
         try {
@@ -2660,7 +2662,10 @@ export class DatabaseStorage implements IStorage {
           // Not a JSON array; nothing to transfer.
         }
       }
-      if (row.videoUrl) results.push({ table: "social_account_posts", id: row.id, column: "videoUrl", url: row.videoUrl });
+      const videoUrls = new Set([row.videoUrl, ...(Array.isArray(row.videoUrls) ? row.videoUrls : [])]);
+      for (const url of videoUrls) {
+        if (typeof url === "string" && url) results.push({ table: "social_account_posts", id: row.id, column: "videoUrl", url });
+      }
     }
 
     return results;
@@ -2701,7 +2706,8 @@ export class DatabaseStorage implements IStorage {
         if (column === "videoUrl") {
           await db
             .update(socialAccountPosts)
-            .set({ metadata: sql`jsonb_set(${socialAccountPosts.metadata}, '{videoUrl}', to_jsonb(${newUrl!}::text))` })
+            // The url may be in videoUrl and videoUrls both; rewrite every occurrence.
+            .set({ metadata: sql`replace(${socialAccountPosts.metadata}::text, to_json(${oldUrl}::text)::text, to_json(${newUrl!}::text)::text)::jsonb` })
             .where(eq(socialAccountPosts.id, id));
         } else {
           await db
@@ -3854,6 +3860,9 @@ export class DatabaseStorage implements IStorage {
           const meta = post.metadata as Record<string, unknown>;
           if (typeof meta.videoUrl === "string" && meta.videoUrl) {
             urlsToDelete.add(meta.videoUrl);
+          }
+          if (Array.isArray(meta.videoUrls)) {
+            for (const u of meta.videoUrls) if (typeof u === "string" && u) urlsToDelete.add(u);
           }
         }
       }
@@ -5278,19 +5287,26 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createPost(post: InsertSocialAccountPost): Promise<SocialAccountPost> {
-    const [created] = await db
-      .insert(socialAccountPosts)
-      .values(post)
-      .returning();
-    return created;
+    // DECISION: a post the user adds by hand is written even for a banned poster (D44 is about imports);
+    // it is never pushed, because mayPushAccount refuses a banned account.
+    return db.transaction(async (tx) => {
+      const [created] = await tx.insert(socialAccountPosts).values(post).returning();
+      await enqueuePostChanges(tx, { postId: created.id, before: null, source: "manual", observedAt: new Date() });
+      return created;
+    });
   }
 
   async updatePost(id: string, post: Partial<InsertSocialAccountPost>): Promise<SocialAccountPost | undefined> {
-    const [updated] = await db
-      .update(socialAccountPosts)
-      .set({ ...post, updatedAt: new Date() })
-      .where(eq(socialAccountPosts.id, id))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      const before = centrifugeEnabled() ? await loadPostState(tx, id) : null;
+      const [row] = await tx
+        .update(socialAccountPosts)
+        .set({ ...post, updatedAt: new Date() })
+        .where(eq(socialAccountPosts.id, id))
+        .returning();
+      if (row) await enqueuePostChanges(tx, { postId: id, before, source: "manual", observedAt: new Date() });
+      return row;
+    });
     if (updated) syncEntityInBackground("post", id);
     return updated || undefined;
   }

@@ -3,6 +3,7 @@ import type { Alert } from "@centrifuge/protocol";
 import { events, type EventLogEntry } from "@shared/schema";
 import { db } from "../db";
 import { logEntry, nextStepsXml } from "../events";
+import { notifySms } from "../sms";
 import { STATE_KEYS, getState, setState } from "./state";
 
 export const CF_EVENT_TYPES = {
@@ -42,13 +43,16 @@ export async function raiseAlertEvent(alert: Alert): Promise<string> {
     .insert(events)
     .values({
       type: CF_EVENT_TYPES.alert,
+      category: "application",
+      severity: alert.severity,
       title: alert.title,
-      subTitle: alert.severity,
+      subTitle: alert.body,
       log: [firstEntry],
       nextSteps: steps,
     })
     .returning({ id: events.id });
 
+  notifySms(alert.severity, "centrifuge", alert.title);
   return created.id;
 }
 
@@ -86,6 +90,8 @@ export async function raiseUsernameReleasedEvent(p: {
     .insert(events)
     .values({
       type: CF_EVENT_TYPES.usernameReleased,
+      category: "application",
+      severity: "change",
       title: `@${p.username} now belongs to a different account`,
       subTitle: "Username released after ban",
       socialAccountIds: [p.newAccountId],
@@ -94,6 +100,7 @@ export async function raiseUsernameReleasedEvent(p: {
     })
     .returning({ id: events.id });
 
+  notifySms("change", "centrifuge", `@${p.username} now belongs to a different account`);
   return created.id;
 }
 
@@ -105,6 +112,8 @@ export async function raiseBannedMergedEvent(p: {
     .insert(events)
     .values({
       type: CF_EVENT_TYPES.bannedMerged,
+      category: "application",
+      severity: "change",
       title: "A banned account was merged on Centrifuge",
       socialAccountIds: [p.bannedAccountId, p.survivorAccountId],
       log: [logEntry("created", { data: p })],
@@ -112,6 +121,7 @@ export async function raiseBannedMergedEvent(p: {
     })
     .returning({ id: events.id });
 
+  notifySms("change", "centrifuge", "banned account merged");
   return created.id;
 }
 
@@ -124,6 +134,8 @@ export async function raiseUnmergeEvent(p: {
     .insert(events)
     .values({
       type: CF_EVENT_TYPES.unmerge,
+      category: "application",
+      severity: "change",
       title: "Merge undone on Centrifuge",
       subTitle: `by admin ${p.adminUsername}`,
       socialAccountIds: p.accountIds,
@@ -132,6 +144,7 @@ export async function raiseUnmergeEvent(p: {
     })
     .returning({ id: events.id });
 
+  notifySms("change", "centrifuge", `merge undone by ${p.adminUsername}`);
   return created.id;
 }
 
@@ -159,6 +172,8 @@ export async function noteSyncFailure(kind: "push" | "pull", message: string): P
       .insert(events)
       .values({
         type: CF_EVENT_TYPES.syncFailing,
+        category: "application",
+        severity: "critical",
         title: "Centrifuge sync is failing",
         subTitle: `${kind} sync failing for over 1 hour`,
         log: [logEntry("created", { note: `[${kind}] ${message}` })],
@@ -166,6 +181,7 @@ export async function noteSyncFailure(kind: "push" | "pull", message: string): P
       })
       .returning({ id: events.id });
     await setState(STATE_KEYS.syncFailingEventId, created.id);
+    notifySms("critical", "centrifuge", `failing to ${kind}`);
     return;
   }
 
@@ -190,6 +206,7 @@ export async function noteSyncFailure(kind: "push" | "pull", message: string): P
 export async function noteSyncSuccess(kind: "push" | "pull"): Promise<void> {
   const errKey = kind === "push" ? STATE_KEYS.lastPushError : STATE_KEYS.lastPullError;
   await setState(errKey, null);
+  await setState(kind === "push" ? STATE_KEYS.lastPushAt : STATE_KEYS.lastPullAt, new Date().toISOString());
 
   const otherErrKey = kind === "push" ? STATE_KEYS.lastPullError : STATE_KEYS.lastPushError;
   const otherErr = await getState(otherErrKey);
@@ -220,4 +237,5 @@ export async function noteSyncSuccess(kind: "push" | "pull"): Promise<void> {
   }
 
   await setState(STATE_KEYS.syncFailingEventId, null);
+  notifySms("critical", "centrifuge", "sync recovered");
 }

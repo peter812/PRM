@@ -19,6 +19,7 @@ import { profileLinkReason, RecognitionRequestError, type ProfileLinkReason, typ
 import { storage } from "./storage";
 import { HQ_MIN_WIDTH } from "./profile-image";
 import { lookAlikesFor, type LookAlike } from "./face-lookalikes";
+import { linkNewAccount } from "./centrifuge/link-account";
 
 export type FaceReviewKind = "story" | "profile" | "post" | "message";
 export const FACE_REVIEW_KINDS: FaceReviewKind[] = ["story", "profile", "post", "message"];
@@ -455,6 +456,7 @@ export async function accountForHandle(handle: string): Promise<string> {
   const [created] = await db.insert(socialAccounts)
     .values({ username, typeId: type?.id ?? null, internalAccountCreationType: "face review", accountUrl: `https://instagram.com/${username}` })
     .returning({ id: socialAccounts.id });
+  void linkNewAccount(created.id);
   return created.id;
 }
 

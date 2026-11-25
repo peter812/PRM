@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { errorBodySchema } from "@centrifuge/protocol";
 import { signRequest } from "@centrifuge/protocol/node";
-import { getCentrifugeConfig } from "./config";
+import { getCentrifugeConfig, type CentrifugeConfig } from "./config";
 
 export class CentrifugeHttpError extends Error {
   constructor(
@@ -57,9 +57,11 @@ export async function cfRequest<T>(
     body?: unknown;
     schema: z.ZodType<T>;
     timeoutMs?: number;
+    /** Sign and send with this endpoint instead of the one in use (the settings page's Test connection). */
+    config?: CentrifugeConfig;
   },
 ): Promise<T> {
-  const cfg = getCentrifugeConfig();
+  const cfg = opts.config ?? getCentrifugeConfig();
   if (!cfg.enabled) {
     throw new Error("Centrifuge is disabled");
   }

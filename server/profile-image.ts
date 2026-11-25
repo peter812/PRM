@@ -2,7 +2,16 @@ import { storage } from "./storage";
 import { db } from "./db";
 import { photos, socialAccounts } from "@shared/schema";
 import type { Photo, ProfileImageChange } from "@shared/schema";
-import { fetchImageBuffer, isStoredImageUrl, uploadImage, putPrmS3Object, uploadProfileImage, isPrivateAddress } from "./prm-s3";
+import {
+  fetchImageBuffer,
+  getRecentUploadedRef,
+  isPrivateAddress,
+  isStoredImageUrl,
+  keyFromLocation,
+  putPrmS3Object,
+  uploadImage,
+  uploadProfileImage,
+} from "./prm-s3";
 import { syncEntityInBackground } from "./vector-universal";
 import { enqueueAutoRecognition } from "./recognition";
 import { eq } from "drizzle-orm";
@@ -11,7 +20,7 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import sharp from "sharp";
 import { centrifugeEnabled } from "./centrifuge/config";
-import { uploadOriginal } from "./centrifuge/media-upload";
+import { uploadOriginal, type UploadSource } from "./centrifuge/media-upload";
 import { mayPushAccount } from "./centrifuge/share";
 
 /**
@@ -442,13 +451,21 @@ async function attachCentrifugeOriginal(
         .where(eq(socialAccounts.id, socialAccountId));
       replaces = row?.imageSha256 ?? undefined;
     }
+    // Runs after applyVerdictLocally stored the picture, so the key holds these bytes. "improved"
+    // re-PUTs in place without minting, so a ref cached for that key is for the old bytes: mint instead.
+    const key = keyFromLocation(outcome.imageUrl);
+    const ref = key && outcome.imageChange !== "improved" ? getRecentUploadedRef(key) : undefined;
+    const source: UploadSource = key
+      ? { kind: "stored", key, buffer: fetched.buffer, ...(ref ? { ref } : {}) }
+      : { kind: "buffer", buffer: fetched.buffer };
     const uploaded = await uploadOriginal({
-      buffer: fetched.buffer,
+      source,
       mime: fetched.contentType,
       width: fetched.dims.width,
       height: fetched.dims.height,
       quality: outcome.isHqImage ? "hq" : "lq",
       replaces,
+      phash: fetched.perceptualHash || undefined,
     });
     if (!uploaded) return outcome;
     return {

@@ -75,8 +75,8 @@ interface ConversationThreadPaneProps {
   perspectiveSocialAccountId?: string;
   perspectivePersonId?: string;
   perspectiveAccountIds?: string[];
-  /** A message chunk (from a Super Search hit) to scroll to and highlight */
-  highlightChunkId?: string;
+  /** Link endpoint (/api/message-chunks/:id or /api/messages/:id/link) of the messages to scroll to and highlight */
+  highlightLink?: string;
 }
 
 export function ConversationThreadPane({
@@ -86,7 +86,7 @@ export function ConversationThreadPane({
   perspectiveSocialAccountId,
   perspectivePersonId,
   perspectiveAccountIds,
-  highlightChunkId,
+  highlightLink,
 }: ConversationThreadPaneProps) {
   const [, navigate] = useLocation();
   const { toast } = useToast();
@@ -185,8 +185,8 @@ export function ConversationThreadPane({
 
   // Chunk highlight: page back far enough to include the chunk, then scroll to its first message once.
   const { data: chunk } = useQuery<{ messageIds: string[]; newerCount: number }>({
-    queryKey: [`/api/message-chunks/${highlightChunkId}`],
-    enabled: !!highlightChunkId,
+    queryKey: [highlightLink],
+    enabled: !!highlightLink,
     retry: false,
   });
   const chunkMessageIds = new Set(chunk?.messageIds ?? []);

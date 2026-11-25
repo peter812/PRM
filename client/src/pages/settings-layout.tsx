@@ -40,6 +40,7 @@ const PromptsSettingsPage = lazy(() => import("@/pages/prompts-settings"));
 const VectorSettingsPage = lazy(() => import("@/pages/vector-settings"));
 const OsintSettingsPage = lazy(() => import("@/pages/osint-settings"));
 const MapsSettingsPage = lazy(() => import("@/pages/maps-settings"));
+const SmsSettingsPage = lazy(() => import("@/pages/sms-settings"));
 const CentrifugeSettingsPage = lazy(() => import("@/pages/centrifuge-settings"));
 const TaskDetailPage = lazy(() => import("@/pages/task-detail"));
 const NotFound = lazy(() => import("@/pages/not-found"));
@@ -60,6 +61,7 @@ export default function SettingsLayout() {
           <Route path="/app" component={AppOptionsPage} />
           <Route path="/search" component={SearchSettingsPage} />
           <Route path="/maps" component={MapsSettingsPage} />
+          <Route path="/sms" component={SmsSettingsPage} />
           <Route path="/data-types" component={DataTypesPage} />
           <Route path="/image-tasks" component={ImageTasksSettingsPage} />
           <Route path="/image-storage/tasks" component={ImageTasksSettingsPage} />

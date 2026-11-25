@@ -32,6 +32,7 @@ import { registerRoutes as registerRecog } from "./routes/recog";
 import { registerSetupServicesRoutes } from "./routes/setup-services";
 import { registerSummaryRoutes } from "./routes/summaries";
 import { registerPromptRoutes } from "./routes/prompts";
+import { registerRoutes as registerSearch } from "./routes/search";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Register sub-route modules.
@@ -41,6 +42,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerAuthSetup(app);
   registerFamily(app);
   registerPeopleGroups(app);
+  registerSearch(app);
   registerAddresses(app);
   registerSocialMedia(app);
   registerCentrifugeRoutes(app);

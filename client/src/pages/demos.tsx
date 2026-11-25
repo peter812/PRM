@@ -1,5 +1,5 @@
 import { Link } from "wouter";
-import { Mic, Map as MapIcon, Cloud, SlidersHorizontal, Bell, Globe, BookUser, ScanFace, Link2, Trophy, Compass, MessageSquareText } from "lucide-react";
+import { Mic, Map as MapIcon, Cloud, SlidersHorizontal, Globe, BookUser, ScanFace, Link2, Trophy, Compass, MessageSquareText } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function DemosPage() {
@@ -126,20 +126,6 @@ export default function DemosPage() {
               </CardTitle>
               <CardDescription>
                 Inspect a model's capabilities, thinking support, and default parameters.
-              </CardDescription>
-            </CardHeader>
-          </Card>
-        </Link>
-
-        <Link href="/demos/event-log">
-          <Card className="hover:bg-accent cursor-pointer transition-colors">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Bell className="h-5 w-5" />
-                Event Log
-              </CardTitle>
-              <CardDescription>
-                Generate generic events and mark them seen or acknowledged.
               </CardDescription>
             </CardHeader>
           </Card>

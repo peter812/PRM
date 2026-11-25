@@ -26,17 +26,74 @@ const enabledFieldsSchema = z.object({
 
 let cachedConfig: CentrifugeConfig | null = null;
 
-/** true only when CENTRIFUGE_ENABLED === "true". Never throws. */
+/**
+ * Where the connection comes from.
+ * DECISION: `.env` wins when CENTRIFUGE_ENABLED=true (deploys that already use it keep working, and the
+ * settings page shows it read-only). Otherwise the endpoint saved on /settings/centrifuge applies.
+ */
+export type CentrifugeConfigSource = "env" | "settings";
+
+/** The endpoint saved on the settings page (centrifuge_sync_state config_* keys), held in memory. */
+export interface StoredCentrifugeSettings {
+  enabled: boolean;
+  url: string;
+  instanceUuid: string;
+  privateKey: string;
+  pullIntervalMs: number | null;
+  pushIntervalMs: number | null;
+}
+
+let storedSettings: StoredCentrifugeSettings | null = null;
+
+export function centrifugeConfigSource(): CentrifugeConfigSource {
+  return process.env.CENTRIFUGE_ENABLED === "true" ? "env" : "settings";
+}
+
+/** Replaces the in-memory copy of the saved endpoint (settings.ts calls this on load and save). */
+export function setStoredCentrifugeSettings(s: StoredCentrifugeSettings | null): void {
+  storedSettings = s;
+  cachedConfig = null;
+}
+
+export function getStoredCentrifugeSettings(): StoredCentrifugeSettings | null {
+  return storedSettings;
+}
+
+/** true when CENTRIFUGE_ENABLED === "true", or when the saved endpoint is switched on. Never throws. */
 export function centrifugeEnabled(): boolean {
-  return process.env.CENTRIFUGE_ENABLED === "true";
+  if (centrifugeConfigSource() === "env") return true;
+  return storedSettings?.enabled === true;
+}
+
+/** Validates a full endpoint. Throws a zod error naming the bad field. */
+export function validateCentrifugeEndpoint(p: {
+  url: string;
+  instanceUuid: string;
+  privateKey: string;
+  pullIntervalMs: number;
+  pushIntervalMs: number;
+}): CentrifugeConfig {
+  const v = enabledFieldsSchema.parse(p);
+  return { enabled: true, ...v, url: v.url.replace(/\/+$/, "") };
 }
 
 /**
- * Reads env once and caches it. CENTRIFUGE_CONNECTION wins over the three separate keys.
- * Throws a clear Error when enabled but incomplete.
+ * The connection in use: `.env` (CENTRIFUGE_CONNECTION wins over the three separate keys) or the
+ * saved endpoint. Cached. Throws a clear Error when enabled but incomplete.
  */
 export function getCentrifugeConfig(): CentrifugeConfig {
   if (cachedConfig) return cachedConfig;
+  if (centrifugeConfigSource() === "settings") {
+    const s = storedSettings;
+    const pullIntervalMs = s?.pullIntervalMs ?? 60_000;
+    const pushIntervalMs = s?.pushIntervalMs ?? 5_000;
+    if (!s?.enabled) {
+      cachedConfig = { enabled: false, url: "", instanceUuid: "", privateKey: "", pullIntervalMs, pushIntervalMs };
+      return cachedConfig;
+    }
+    cachedConfig = validateCentrifugeEndpoint({ url: s.url, instanceUuid: s.instanceUuid, privateKey: s.privateKey, pullIntervalMs, pushIntervalMs });
+    return cachedConfig;
+  }
 
   const enabled = centrifugeEnabled();
   const pullIntervalMs = process.env.CENTRIFUGE_PULL_INTERVAL_MS
@@ -105,4 +162,5 @@ export function getCentrifugeConfig(): CentrifugeConfig {
 /** Tests only: clears the cache. */
 export function resetCentrifugeConfigForTests(): void {
   cachedConfig = null;
+  storedSettings = null;
 }

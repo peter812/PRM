@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { ChevronDown, ChevronRight, Loader2, Music } from "lucide-react";
+import { SongLink } from "@/components/song-link";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -93,8 +94,8 @@ function NoteCard({ group, hideAccount }: { group: NoteGroup; hideAccount?: bool
           )}
           {note.text && <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>}
           {note.song && (
-            <p className="text-sm text-muted-foreground flex items-center gap-1">
-              <Music className="h-3.5 w-3.5 shrink-0" /> {note.song.title} — {note.song.artist}
+            <p className="text-sm text-muted-foreground">
+              <SongLink title={note.song.title} artist={note.song.artist} icon={<Music className="h-3.5 w-3.5 shrink-0" />} />
             </p>
           )}
         </div>

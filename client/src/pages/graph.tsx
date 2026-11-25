@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Application, Graphics, Container, Text, TextStyle } from "pixi.js";
 import { Button } from "@/components/ui/button";
-import { Plus, Settings, Box } from "lucide-react";
+import { Plus, Menu, Box } from "lucide-react";
 import { useLocation } from "wouter";
 import { AddConnectionDialog } from "@/components/add-connection-dialog";
 import { OptionsPanel } from "@/components/options-panel";
@@ -907,7 +907,7 @@ export default function Graph() {
             onClick={() => setIsOptionsPanelOpen(!isOptionsPanelOpen)}
             data-testid="button-toggle-options-mobile"
           >
-            <Settings className="h-5 w-5" />
+            <Menu className="h-5 w-5" />
           </Button>
           <Button onClick={() => setIsAddDialogOpen(true)} data-testid="button-add-connection">
             <Plus className="h-4 w-4" />

@@ -3,6 +3,7 @@ import { socialAccounts } from "@shared/schema";
 import { db } from "../db";
 import { centrifugeEnabled } from "./config";
 import type { DbExec } from "./db-exec";
+import { getSendPolicy, sendPolicyAllows, sendPolicyAllowsStubs } from "./policies";
 import { STATE_KEYS, getState } from "./state";
 
 type ShareRow = {
@@ -11,6 +12,7 @@ type ShareRow = {
   mergedInto: string | null;
   bannedAt: Date | null;
   pendingTypeName: string | null;
+  centrifugeId: string | null;
 };
 
 async function loadShareRow(accountId: string, exec: DbExec): Promise<ShareRow | null> {
@@ -21,6 +23,7 @@ async function loadShareRow(accountId: string, exec: DbExec): Promise<ShareRow |
       mergedInto: socialAccounts.mergedInto,
       bannedAt: socialAccounts.bannedAt,
       pendingTypeName: socialAccounts.pendingTypeName,
+      centrifugeId: socialAccounts.centrifugeId,
     })
     .from(socialAccounts)
     .where(eq(socialAccounts.id, accountId))
@@ -48,18 +51,22 @@ export function shareModeAllows(mode: string | null, row: Pick<ShareRow, "isPriv
   }
 }
 
-/** PLAN §5. Reads share mode from centrifuge_sync_state (handshake). */
+/**
+ * PLAN §5. The server's share mode (handshake) and the local send policy (settings page) must both allow it.
+ */
 export async function mayPushAccount(accountId: string, exec: DbExec = db): Promise<boolean> {
   if (!centrifugeEnabled()) return false;
   const row = await loadShareRow(accountId, exec);
   if (!row || isExcluded(row)) return false;
   const mode = await getState(STATE_KEYS.shareMode, exec);
-  return shareModeAllows(mode, row);
+  if (!shareModeAllows(mode, row)) return false;
+  return sendPolicyAllows(await getSendPolicy(exec), row);
 }
 
-/** Stubs (neighbour accounts) are always pushed, whatever the mode (sub-plan 8's stub rule). */
+/** Stubs (neighbour accounts) are pushed whatever the share mode (sub-plan 8's stub rule), unless the send policy is "none". */
 export async function mayPushStub(accountId: string, exec: DbExec = db): Promise<boolean> {
   if (!centrifugeEnabled()) return false;
   const row = await loadShareRow(accountId, exec);
-  return !!row && !isExcluded(row);
+  if (!row || isExcluded(row)) return false;
+  return sendPolicyAllowsStubs(await getSendPolicy(exec));
 }

@@ -249,6 +249,7 @@ export async function resolvePhotoSources(photos: Photo[]): Promise<Map<string, 
           postType: socialAccountPosts.postType,
           content: socialAccountPosts.content,
           videoUrl: sql<string | null>`${socialAccountPosts.metadata}->>'videoUrl'`,
+          videoUrls: sql<(string | null)[] | null>`${socialAccountPosts.metadata}->'videoUrls'`,
         })
         .from(socialAccountPosts)
         .where(inArray(socialAccountPosts.id, postTargetIds));
@@ -272,15 +273,18 @@ export async function resolvePhotoSources(photos: Photo[]): Promise<Map<string, 
                 const tab = isStory ? "stories" : "posts";
                 const typeLabel = isStory ? "Story" : "Post";
                 const handle = account.username ? ` (@${account.username})` : "";
-                // The video belongs to the post's first slide, its cover frame.
-                let cover: string | undefined;
-                try { if (post.videoUrl) cover = JSON.parse(post.content ?? "[]")[0]; } catch {}
+                // A video slide's photo is its cover frame: videoUrls lines up with the slides; an older post has only videoUrl, the first slide's.
+                let videoUrl: string | undefined;
+                try {
+                  const slide = (JSON.parse(post.content ?? "[]") as unknown[]).indexOf(p.locationUrl);
+                  videoUrl = (Array.isArray(post.videoUrls) ? post.videoUrls[slide] : slide === 0 ? post.videoUrl : null) ?? undefined;
+                } catch {}
                 result.set(p.photo.id, {
                   type: isStory ? "story" : "post",
                   id: post.id,
                   label: `${typeLabel}${handle}`,
                   href: `/social-accounts/${post.socialAccountId}?tab=${tab}&postId=${post.id}`,
-                  ...(cover && cover === p.locationUrl ? { videoUrl: post.videoUrl! } : {}),
+                  ...(videoUrl ? { videoUrl } : {}),
                 });
               }
             }

@@ -33,6 +33,9 @@ export async function getHandshake(force = false): Promise<HandshakeResponse | n
   return res;
 }
 
-export function resetHandshakeCacheForTests(): void {
+/** Forgets the cached handshake (the endpoint changed). */
+export function clearHandshakeCache(): void {
   cached = null;
 }
+
+export const resetHandshakeCacheForTests = clearHandshakeCache;

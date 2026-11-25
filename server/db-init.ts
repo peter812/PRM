@@ -397,6 +397,29 @@ async function validateAndSyncSchema(): Promise<void> {
         face_id_at: "TIMESTAMPTZ",
         ocr_at: "TIMESTAMPTZ",
         ocr_data: "JSONB",
+        // Centrifuge (docs/centrifuge.md)
+        centrifuge_analysis: "JSONB NOT NULL DEFAULT '{}'::jsonb",
+        image_description_model: "TEXT",
+        ocr_model: "TEXT",
+        metadata_model: "TEXT",
+      },
+      faces: {
+        centrifuge_analysis_id: "TEXT",
+        face_index: "INTEGER",
+        model: "TEXT",
+      },
+      instagram_highlights: {
+        centrifuge_id: "VARCHAR",
+        head_commit_hash: "TEXT",
+      },
+      social_account_history: {
+        commit_hash: "TEXT",
+        author_instance: "TEXT",
+        author_nickname: "TEXT",
+        origin: "TEXT NOT NULL DEFAULT 'local'",
+        is_analysis: "BOOLEAN NOT NULL DEFAULT FALSE",
+        analysis_kind: "TEXT",
+        analysis_model: "TEXT",
       },
       image_tasks: {
         logs: "TEXT", // PRM-Compute worker.py writes per-task log text here
@@ -453,6 +476,20 @@ async function validateAndSyncSchema(): Promise<void> {
         ai_summary_model: "TEXT",
         ai_backend_notes: "JSONB NOT NULL DEFAULT '[]'::jsonb",
         instagram_user_id: "TEXT",
+        // Centrifuge (docs/centrifuge.md)
+        centrifuge_id: "VARCHAR",
+        head_commit_hash: "TEXT",
+        last_updated_by_instance: "TEXT",
+        last_updated_by_nickname: "TEXT",
+        share_to_centrifuge: "BOOLEAN NOT NULL DEFAULT FALSE",
+        centrifuge_subscribed: "BOOLEAN NOT NULL DEFAULT FALSE",
+        image_sha256: "TEXT",
+        image_quality: "TEXT",
+        merged_into: "VARCHAR REFERENCES social_accounts(id) ON DELETE SET NULL",
+        merged_at: "TIMESTAMP",
+        pending_type_name: "TEXT",
+        banned_at: "TIMESTAMP",
+        cf_field_observed_at: "JSONB NOT NULL DEFAULT '{}'::jsonb",
       },
       ai_chats: {
         vector_id: "TEXT",
@@ -515,6 +552,12 @@ async function validateAndSyncSchema(): Promise<void> {
         capture_type: "TEXT",
         vector_id: "TEXT",
         vector_synced_at: "TIMESTAMP",
+        // Centrifuge (docs/centrifuge.md)
+        centrifuge_id: "VARCHAR",
+        head_commit_hash: "TEXT",
+        media_sha256s: "JSONB NOT NULL DEFAULT '[]'::jsonb",
+        video_transcript_model: "TEXT",
+        cf_field_observed_at: "JSONB NOT NULL DEFAULT '{}'::jsonb",
       },
       story_scrape_runs: {
         token_hash: "TEXT",
@@ -602,6 +645,33 @@ async function validateAndSyncSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS events_people_gin ON events USING gin (person_ids);
       CREATE INDEX IF NOT EXISTS events_social_accounts_gin ON events USING gin (social_account_ids);
       ALTER TABLE events ADD COLUMN IF NOT EXISTS next_steps TEXT;
+    `);
+
+    // Events gained a category and severity. Rows from before then are filled in
+    // from their type (a Centrifuge alert's own severity sits in sub_title); the
+    // UPDATE only touches rows still NULL, so it is a no-op after the first run.
+    await pool.query(`
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS category TEXT;
+      ALTER TABLE events ADD COLUMN IF NOT EXISTS severity TEXT;
+      UPDATE events SET
+        category = CASE
+          WHEN type LIKE 'centrifuge_%' THEN 'application'
+          WHEN type LIKE 'instagram_%' OR type LIKE 'social_%' THEN 'social'
+          ELSE 'application' END,
+        severity = CASE
+          WHEN type IN ('instagram_post_deleted', 'instagram_posts_deleted') THEN 'warning'
+          WHEN type IN ('instagram_post_undeleted', 'instagram_posts_undeleted') THEN 'info'
+          WHEN type = 'centrifuge_sync_failing' THEN 'critical'
+          WHEN type = 'centrifuge_alert' THEN
+            CASE sub_title WHEN 'critical' THEN 'critical' WHEN 'warning' THEN 'warning' ELSE 'info' END
+          WHEN type LIKE 'centrifuge_%' THEN 'change'
+          ELSE 'info' END
+      WHERE category IS NULL OR severity IS NULL;
+      ALTER TABLE events ALTER COLUMN category SET DEFAULT 'application';
+      ALTER TABLE events ALTER COLUMN category SET NOT NULL;
+      ALTER TABLE events ALTER COLUMN severity SET DEFAULT 'info';
+      ALTER TABLE events ALTER COLUMN severity SET NOT NULL;
+      CREATE INDEX IF NOT EXISTS events_category_created_idx ON events (category, created_at);
     `);
 
     // Same reason as above: these two tables post-date most databases.
@@ -810,6 +880,93 @@ async function validateAndSyncSchema(): Promise<void> {
       -- One row per Instagram user: a rename keeps the id, so it is how a rename is recognized.
       CREATE UNIQUE INDEX IF NOT EXISTS social_accounts_instagram_user_id_idx ON social_accounts (instagram_user_id) WHERE instagram_user_id IS NOT NULL;
     `);
+
+    // Centrifuge: its tables post-date every existing database (db:push only
+    // runs on a full reset), and its indexes need the columns the loop added.
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS account_merges (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        survivor_id VARCHAR NOT NULL,
+        duplicate_id VARCHAR NOT NULL,
+        merge_commit_hash TEXT CONSTRAINT account_merges_merge_commit_hash_unique UNIQUE,
+        duplicate_snapshot JSONB NOT NULL,
+        moved JSONB NOT NULL,
+        origin TEXT NOT NULL,
+        merged_at TIMESTAMP NOT NULL DEFAULT now(),
+        undone_at TIMESTAMP,
+        undone_by_admin TEXT
+      );
+      CREATE INDEX IF NOT EXISTS account_merges_duplicate_id_idx ON account_merges (duplicate_id);
+      CREATE INDEX IF NOT EXISTS account_merges_survivor_id_idx ON account_merges (survivor_id);
+
+      CREATE TABLE IF NOT EXISTS centrifuge_analysis_history (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        target TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        commit_hash TEXT NOT NULL CONSTRAINT centrifuge_analysis_history_commit_hash_unique UNIQUE,
+        based_on TEXT NOT NULL,
+        model TEXT NOT NULL,
+        author_instance TEXT,
+        author_nickname TEXT,
+        result JSONB NOT NULL,
+        accepted_at TIMESTAMP NOT NULL,
+        is_own BOOLEAN NOT NULL DEFAULT false
+      );
+      CREATE INDEX IF NOT EXISTS centrifuge_analysis_history_target_kind_idx ON centrifuge_analysis_history (target, kind);
+
+      CREATE TABLE IF NOT EXISTS centrifuge_blocklist (
+        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+        centrifuge_id VARCHAR,
+        account_id VARCHAR REFERENCES social_accounts(id) ON DELETE SET NULL,
+        type_id VARCHAR,
+        platform_user_id TEXT,
+        username TEXT,
+        reason TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS centrifuge_blocklist_centrifuge_id_idx ON centrifuge_blocklist (centrifuge_id);
+      CREATE INDEX IF NOT EXISTS centrifuge_blocklist_type_platform_idx ON centrifuge_blocklist (type_id, platform_user_id);
+      CREATE INDEX IF NOT EXISTS centrifuge_blocklist_type_lower_username_idx ON centrifuge_blocklist (type_id, lower(username));
+
+      CREATE TABLE IF NOT EXISTS centrifuge_media_jobs (
+        id BIGSERIAL PRIMARY KEY,
+        sha256 TEXT NOT NULL,
+        target JSONB NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        next_attempt_at TIMESTAMP NOT NULL DEFAULT now(),
+        created_at TIMESTAMP NOT NULL DEFAULT now(),
+        CONSTRAINT centrifuge_media_jobs_sha256_target_uniq UNIQUE (sha256, target)
+      );
+      CREATE INDEX IF NOT EXISTS centrifuge_media_jobs_status_next_attempt_idx ON centrifuge_media_jobs (status, next_attempt_at);
+
+      CREATE TABLE IF NOT EXISTS centrifuge_outbox (
+        id BIGSERIAL PRIMARY KEY,
+        kind TEXT NOT NULL,
+        local_entity_id VARCHAR NOT NULL,
+        "commit" JSONB NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        result JSONB,
+        created_at TIMESTAMP NOT NULL DEFAULT now(),
+        sent_at TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS centrifuge_outbox_status_id_idx ON centrifuge_outbox (status, id);
+
+      CREATE TABLE IF NOT EXISTS centrifuge_sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT now()
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS social_accounts_centrifuge_id_idx ON social_accounts (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS social_accounts_merged_into_idx ON social_accounts (merged_into) WHERE merged_into IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS social_account_posts_centrifuge_id_idx ON social_account_posts (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS instagram_highlights_centrifuge_id_idx ON instagram_highlights (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
+    `);
+
     await applyMeRule();
     await applyBigAccountRule();
 

@@ -26,6 +26,8 @@ import {
   AlertTriangle,
   StickyNote,
   BarChart3,
+  GalleryVertical,
+  Bell,
 } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -58,6 +60,11 @@ const menuItems = [
     icon: Home,
   },
   {
+    title: "Events",
+    url: "/events",
+    icon: Bell,
+  },
+  {
     title: "AI Chat",
     url: "/ai-chat-demo",
     icon: MessagesSquare,
@@ -82,6 +89,11 @@ const menuItems = [
     url: "/social-accounts",
     icon: AtSign,
     subItems: [
+      {
+        title: "Posts",
+        url: "/social-accounts/posts",
+        icon: GalleryVertical,
+      },
       {
         title: "Pending Imports",
         url: "/social-accounts/pending-imports",

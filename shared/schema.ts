@@ -1247,9 +1247,18 @@ export interface EventLogEntry {
   data?: unknown;
 }
 
+// Category groups events on the Events page; severity is the coloured dot.
+// osint is reserved for future producers.
+export const EVENT_CATEGORIES = ["application", "osint", "social"] as const;
+export type EventCategory = (typeof EVENT_CATEGORIES)[number];
+export const EVENT_SEVERITIES = ["info", "change", "warning", "critical"] as const;
+export type EventSeverity = (typeof EVENT_SEVERITIES)[number];
+
 export const events = pgTable("events", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   type: text("type").notNull(),
+  category: text("category").$type<EventCategory>().notNull().default("application"),
+  severity: text("severity").$type<EventSeverity>().notNull().default("info"),
   title: text("title").notNull(),
   subTitle: text("sub_title"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -1264,6 +1273,7 @@ export const events = pgTable("events", {
   nextSteps: text("next_steps"),     // XML document describing what to do about the event
 }, (t) => [
   index("events_created_at_idx").on(t.createdAt),
+  index("events_category_created_idx").on(t.category, t.createdAt),
   index("events_parent_idx").on(t.parentEventId),
   index("events_people_gin").using("gin", t.personIds),
   index("events_social_accounts_gin").using("gin", t.socialAccountIds),

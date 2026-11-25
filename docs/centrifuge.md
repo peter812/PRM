@@ -24,4 +24,18 @@ Vitest runs `drizzle-kit push --force` against `TEST_DATABASE_URL` once at the s
 
 ## Running without Centrifuge
 
-Leave `CENTRIFUGE_ENABLED=false` (or unset). PRM starts and behaves identically to before, except `social_account_types` are fixed and read-only from `@centrifuge/protocol`.
+Leave `CENTRIFUGE_ENABLED=false` (or unset) and nothing saved on Settings -> Centrifuge. PRM starts and behaves identically to before, except `social_account_types` are fixed and read-only from `@centrifuge/protocol`.
+
+## Connecting to a Centrifuge server
+
+Two ways, and `.env` wins:
+
+1. **Settings -> Centrifuge** (`/settings/centrifuge`). Paste the connection string from the Centrifuge admin's instance page (or the URL, instance UUID and private key), test it, switch sync on and save. The workers restart at once; no PRM restart is needed. The page shows the public key derived from the saved private key so it can be checked against the admin.
+2. **`.env`**: `CENTRIFUGE_ENABLED=true` plus `CENTRIFUGE_CONNECTION` (or the three separate keys). The settings page then shows the endpoint read-only.
+
+Notes:
+
+- The saved endpoint lives in `centrifuge_sync_state` under `config_*` keys. The private key is stored as plain text, as it is in `.env`, and is never sent back to the browser.
+- Moving to a different server or instance after PRM has pulled asks for confirmation, then resets the feed cursor, the alert cursor and the handshake facts. Synced records, their Centrifuge ids and the outbox are kept.
+- **Remove endpoint** stops sync and forgets the URL, instance and key. Cursors are kept, so adding the same endpoint back carries on where it stopped.
+- API: `GET/PUT/DELETE /api/centrifuge/config`, `POST /api/centrifuge/config/test` (signed handshake with the typed or saved endpoint; stores nothing).

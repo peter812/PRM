@@ -9,6 +9,8 @@ import { isBannedImport } from "./bans-guard";
 import { changedSentNotes, sentNotesUpsertOp } from "./commit-builder";
 import { centrifugeEnabled } from "./config";
 import type { DbExec } from "./db-exec";
+import { adoptFoundAccount, findOnCentrifuge } from "./link-account";
+import { subscribeAccounts } from "./subscriptions";
 
 function logFailure(what: string, err: unknown): void {
   console.error(`[Centrifuge] ${what}:`, err instanceof Error ? err.message : err);
@@ -30,17 +32,28 @@ async function banned(row: Pick<SocialAccount, "typeId" | "instagramUserId" | "u
 }
 
 /**
- * A new account row. Queues its create commit when the share mode allows it; otherwise nothing.
+ * A new account row. First asks Centrifuge whether it already knows the account (pk, else username); if so the
+ * row takes that Centrifuge id and head, and no create is queued. Otherwise queues its create commit when the
+ * share mode and send policy allow it.
  * DECISION: a new account that isn't shared is not pushed as a stub here. It goes up as a stub only
  * when a follow batch names it (ensureStubsCreated), so PRM never announces accounts nobody linked to.
+ * DECISION: the lookup runs before the transaction (5 s timeout) so no network call holds a transaction open,
+ * except when the caller passes its own `exec`; a failed lookup just falls back to the create.
  */
 export async function afterAccountInsert(row: SocialAccount, source: string, exec?: DbExec): Promise<void> {
   if (!centrifugeEnabled()) return;
   try {
     if (await banned(row)) return;
+    const found = await findOnCentrifuge(row);
+    let linked = false;
     await onTx(exec, async (tx) => {
+      if (found) linked = await adoptFoundAccount(tx, row.id, found);
       await ensureAccountCreated(tx, row.id, source, new Date());
     });
+    // With the caller's transaction the row may not be committed yet; the subscribe sweep picks it up then.
+    if (linked && !exec) {
+      await subscribeAccounts([row.id]).catch((err) => logFailure(`subscribe to linked account ${row.id} failed`, err));
+    }
   } catch (err) {
     if (exec) throw err;
     logFailure(`create commit for ${row.id} failed`, err);

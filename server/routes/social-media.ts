@@ -3,13 +3,14 @@ import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { postedBy, storage } from "../storage";
 import { db } from "../db";
-import { interactions, relationshipTypes, interactionTypes, people, socialNetworkChanges, socialAccountPosts, socialAccountPostTags, socialAccounts, socialFollows, aiChats, dailyNotes, photos, notes, faces, type SocialAccountWithCurrentProfile, type ExtensionSession, type AiChatMessage, type AiToolCallTrace } from "@shared/schema";
+import { interactions, relationshipTypes, interactionTypes, people, socialNetworkChanges, socialAccountPosts, socialAccountHistory, socialAccountPostTags, socialAccounts, socialFollows, aiChats, dailyNotes, photos, notes, faces, type SocialAccountWithCurrentProfile, type ExtensionSession, type AiChatMessage, type AiToolCallTrace } from "@shared/schema";
 import crypto from "crypto";
 import { z } from "zod";
 import { isSafeHttpUrl, sanitizeHttpUrl } from "../url-validation";
 import { eq, ne, sql, isNotNull, isNull, and, inArray, notInArray, desc, or } from "drizzle-orm";
 import { accountTypeSlugSchema, matchAccountTypeByName } from "@centrifuge/protocol";
 import { slugToTypeId, typeIdToSlug } from "../centrifuge/fields-map";
+import { getHistoryCommits } from "../centrifuge/history-commits";
 import {
   insertPersonSchema,
   insertNoteSchema,
@@ -1048,6 +1049,31 @@ export function registerRoutes(app: Express) {
       } catch (error) {
         console.error("Error fetching history entry:", error);
         res.status(500).json({ error: "Failed to fetch history entry" });
+      }
+    });
+
+    // The Centrifuge commits an entry produced, summarised (no id arrays).
+    app.get("/api/social-accounts/history/:entryId/commits", async (req, res) => {
+      try {
+        const [entry] = await db
+          .select({
+            id: socialAccountHistory.id,
+            socialAccountId: socialAccountHistory.socialAccountId,
+            batchId: socialAccountHistory.batchId,
+            commitHash: socialAccountHistory.commitHash,
+            origin: socialAccountHistory.origin,
+            delta: socialAccountHistory.delta,
+          })
+          .from(socialAccountHistory)
+          .where(eq(socialAccountHistory.id, req.params.entryId))
+          .limit(1);
+        if (!entry || !(await storage.getSocialAccountById(entry.socialAccountId))) {
+          return res.status(404).json({ error: "History entry not found" });
+        }
+        res.json(await getHistoryCommits(entry));
+      } catch (error) {
+        console.error("Error fetching history entry commits:", error);
+        res.status(500).json({ error: "Failed to fetch history entry commits" });
       }
     });
 

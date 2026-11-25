@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ForceGraph3D from "@/lib/force-graph-3d";
 import { Button } from "@/components/ui/button";
-import { Settings, X, Users, ChevronDown, ChevronRight } from "lucide-react";
+import { Menu, X, Users, ChevronDown, ChevronRight } from "lucide-react";
 import { useLocation } from "wouter";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -724,7 +724,7 @@ export default function PersonGraphView({
             onClick={() => setIsOptionsOpen(!isOptionsOpen)}
             data-testid="button-settings"
           >
-            <Settings className="h-5 w-5" />
+            <Menu className="h-5 w-5" />
           </Button>
         </div>
       </div>

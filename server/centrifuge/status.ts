@@ -1,5 +1,5 @@
 import { desc, eq, isNotNull, like, sql } from "drizzle-orm";
-import type { CentrifugeStatus } from "@shared/centrifuge-status";
+import type { CentrifugeContentRefsStatus, CentrifugeStatus } from "@shared/centrifuge-status";
 import {
   centrifugeBlocklist,
   centrifugeMediaJobs,
@@ -8,9 +8,13 @@ import {
   socialAccounts,
 } from "@shared/schema";
 import { db } from "../db";
+import { getPrmS3Config, prmS3RefsInfo } from "../prm-s3";
+import { allBuckets } from "../prm-s3-buckets";
 import { parkedByTypeName } from "./account-types";
 import { centrifugeEnabled, getCentrifugeConfig } from "./config";
 import { getHandshake } from "./handshake";
+import { bootstrapJobStatus } from "./bootstrap-job";
+import { BOOTSTRAP_KEYS } from "./bootstrap-steps/types";
 import { STATE_KEYS, getNumberState, getState } from "./state";
 
 export const ANALYSIS_STATE_KEYS = {
@@ -20,6 +24,45 @@ export const ANALYSIS_STATE_KEYS = {
 } as const;
 
 export type { CentrifugeStatus };
+
+async function getContentRefsStatus(): Promise<CentrifugeContentRefsStatus> {
+  let s3Cfg;
+  try {
+    s3Cfg = await getPrmS3Config();
+  } catch {
+    return { enabled: false, reason: "PRM-S3 not configured", buckets: {} };
+  }
+  if (!s3Cfg.isConfigured) {
+    return { enabled: false, reason: "PRM-S3 not configured", buckets: {} };
+  }
+
+  let info = null;
+  try {
+    info = await prmS3RefsInfo();
+  } catch {
+    info = null;
+  }
+  if (!info) {
+    return { enabled: false, reason: "PRM-S3 /_ref/info unavailable", buckets: {} };
+  }
+
+  const buckets: Record<string, string> = {};
+  const ungrouped: string[] = [];
+  for (const bucket of allBuckets(s3Cfg)) {
+    const entry = info.buckets?.[bucket];
+    if (typeof entry?.dedupGroup === "string" && entry.dedupGroup) {
+      buckets[bucket] = entry.dedupGroup;
+    } else {
+      ungrouped.push(bucket);
+    }
+  }
+  if (Object.keys(buckets).length === 0) {
+    return { enabled: false, reason: "no dedup_group on PRM buckets", buckets: {} };
+  }
+  // Partly on: media bound for an ungrouped bucket still takes the byte path.
+  const reason = ungrouped.length > 0 ? `no dedup_group on ${ungrouped.join(", ")}` : "on";
+  return { enabled: true, reason, buckets };
+}
 
 export async function getStatus(): Promise<CentrifugeStatus> {
   if (!centrifugeEnabled()) {
@@ -56,6 +99,8 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     deletedRes,
     applyErrorRows,
     parked,
+    bootstrapRaw,
+    contentRefs,
   ] = await Promise.all([
     getState(STATE_KEYS.nickname),
     getState(STATE_KEYS.shareMode),
@@ -107,7 +152,16 @@ export async function getStatus(): Promise<CentrifugeStatus> {
       .orderBy(desc(centrifugeSyncState.updatedAt))
       .limit(20),
     parkedByTypeName(),
+    getState(BOOTSTRAP_KEYS.progress),
+    getContentRefsStatus(),
   ]);
+
+  let bootstrap: CentrifugeStatus["bootstrap"];
+  try {
+    bootstrap = bootstrapRaw ? JSON.parse(bootstrapRaw) : undefined;
+  } catch {
+    bootstrap = undefined;
+  }
 
   const outbox = { pending: 0, failed: 0, conflict: 0 };
   for (const r of outboxRows) {
@@ -168,5 +222,8 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     parked,
     deletedCount: deletedRes[0]?.count ?? 0,
     hideBannedResults: hideBannedRaw === "true",
+    bootstrap,
+    bootstrapJob: bootstrapJobStatus(),
+    contentRefs,
   };
 }

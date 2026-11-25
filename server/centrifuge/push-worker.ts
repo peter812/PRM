@@ -26,6 +26,7 @@ import type { DbExec } from "./db-exec";
 import { getHandshake } from "./handshake";
 import { cfAccountId, cfHighlightId, cfPostId } from "./ids";
 import type { CommitDraft } from "./outbox";
+import { getSendPolicy } from "./policies";
 import { STATE_KEYS, getState } from "./state";
 import { subscribeAccounts } from "./subscriptions";
 import { CentrifugeHttpError, CentrifugeUnreachableError, cfRequest } from "./transport";
@@ -38,7 +39,10 @@ const MAX_UNKNOWN_PARENT_ATTEMPTS = 3;
 type OutboxRow = typeof centrifugeOutbox.$inferSelect;
 type PushResponse = { results: PushResult[] };
 
-let running: Promise<void> | null = null;
+/** What one pushNow() run did: rows the server took (sent) and rows it rejected (failed or conflict). */
+export type PushStats = { sent: number; rejected: number };
+
+let running: Promise<PushStats> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let backoffMs = 0;
 
@@ -51,16 +55,25 @@ export function pushBackoffMs(): number {
   return backoffMs;
 }
 
-export function resetPushWorkerForTests(): void {
+/** Bumped by stopPushWorker so a cycle still in flight does not schedule the next one. */
+let generation = 0;
+
+/** Stops the timer (settings page save, remove, or turn off). A cycle in flight finishes but does not reschedule. */
+export function stopPushWorker(): void {
+  generation += 1;
   if (timer) clearTimeout(timer);
   timer = null;
   running = null;
   backoffMs = 0;
 }
 
+export const resetPushWorkerForTests = stopPushWorker;
+
 export function startPushWorker(): void {
   if (!centrifugeEnabled() || timer) return;
+  const gen = generation;
   const schedule = () => {
+    if (gen !== generation) return;
     const delay = getCentrifugeConfig().pushIntervalMs + backoffMs;
     timer = setTimeout(async () => {
       try {
@@ -77,16 +90,18 @@ export function startPushWorker(): void {
 }
 
 /** Runs cycles until the outbox has nothing more to send right now. Never runs two at once. */
-export function pushNow(): Promise<void> {
+export function pushNow(): Promise<PushStats> {
   if (running) return running;
   running = (async () => {
+    const stats: PushStats = { sent: 0, rejected: 0 };
     try {
-      while (await cycle()) {
+      while (await cycle(stats)) {
         /* another cycle straight away (after an `exists` break, or a full batch) */
       }
     } finally {
       running = null;
     }
+    return stats;
   })();
   return running;
 }
@@ -266,7 +281,7 @@ async function adoptExisting(draft: StoredDraft, existingId: string): Promise<vo
 /**
  * One cycle. Returns true when another cycle should run straight away.
  */
-async function cycle(): Promise<boolean> {
+async function cycle(stats: PushStats): Promise<boolean> {
   if (!centrifugeEnabled()) return false;
   if (!(await getState(STATE_KEYS.shareMode))) {
     try {
@@ -277,6 +292,8 @@ async function cycle(): Promise<boolean> {
     }
     if (!(await getState(STATE_KEYS.shareMode))) return false;
   }
+  // Send policy "none": nothing goes out. Rows queued before the switch wait in the outbox until it changes.
+  if ((await getSendPolicy()) === "none") return false;
 
   const rows = await db
     .select()
@@ -286,6 +303,8 @@ async function cycle(): Promise<boolean> {
     .limit(PUSH_BATCH);
   if (rows.length === 0) {
     backoffMs = 0;
+    // An empty outbox is a successful check: the status dot's "push" age counts from here.
+    await noteSyncSuccess("push");
     return false;
   }
 
@@ -324,6 +343,7 @@ async function cycle(): Promise<boolean> {
     const draft = row.commit as StoredDraft;
     const result = results[i];
     const sent = { status: "sent", result: result as unknown, sentAt: new Date(), lastError: null };
+    if (result.status === "accepted" || result.status === "duplicate" || result.status === "redirected" || result.status === "exists") stats.sent += 1;
 
     if (result.status === "accepted" || result.status === "duplicate") {
       const serverId = result.status === "accepted" ? result.entityId : commits[i].entityId;
@@ -343,6 +363,7 @@ async function cycle(): Promise<boolean> {
     } else if (result.status === "conflict") {
       pushLog(`unexpected conflict for outbox row ${row.id} (${draft.entityType} ${draft.localEntityId})`);
       await markRow(db, row.id, { status: "conflict", result: result as unknown, lastError: "conflict" });
+      stats.rejected += 1;
     } else {
       const attempts = row.attempts + 1;
       const lastError = `${result.code}: ${result.message}`;
@@ -366,6 +387,7 @@ async function cycle(): Promise<boolean> {
         lastError,
         result: result as unknown,
       });
+      if (!retry) stats.rejected += 1;
     }
   }
 

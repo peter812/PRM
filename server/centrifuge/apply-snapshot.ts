@@ -112,6 +112,10 @@ export async function applySnapshot(
     if (mapping.cf === "username" && (raw === null || raw === "")) {
       continue;
     }
+    // Edge counts are NOT NULL locally; a stub's snapshot leaves them null.
+    if ((mapping.cf === "followers_count" || mapping.cf === "following_count") && raw === null) {
+      continue;
+    }
 
     const prevObs = observedMap[mapping.cf];
     const prevObsMs = prevObs ? Date.parse(prevObs) : NaN;

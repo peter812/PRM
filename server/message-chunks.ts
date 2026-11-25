@@ -290,8 +290,17 @@ export type ChunkLink = {
 export async function resolveChunkLink(chunkId: string): Promise<ChunkLink | null> {
   const [chunk] = await db.select().from(messageChunks).where(eq(messageChunks.id, chunkId));
   if (!chunk) return null;
-  const { conversationId, messageIds } = chunk;
+  return resolveMessagesLink(chunk.conversationId, chunk.messageIds, `chunk=${chunkId}`);
+}
 
+/** Where a single message (e.g. a photo search hit) links to, the same way as a chunk. */
+export async function resolveMessageLink(messageId: string): Promise<ChunkLink | null> {
+  const [message] = await db.select({ conversationId: messages.conversationId }).from(messages).where(eq(messages.id, messageId));
+  if (!message) return null;
+  return resolveMessagesLink(message.conversationId, [messageId], `message=${messageId}`);
+}
+
+async function resolveMessagesLink(conversationId: string, messageIds: string[], highlightParam: string): Promise<ChunkLink> {
   // Same order the thread pane pages in (newest first, undated counted newest).
   const ordered = await db.select({ id: messages.id }).from(messages)
     .where(eq(messages.conversationId, conversationId))
@@ -312,7 +321,7 @@ export async function resolveChunkLink(chunkId: string): Promise<ChunkLink | nul
   const meInChat = selfSent || participants.some((p) =>
     (meId && p.personId === meId) || (p.socialAccountId && meAccounts.has(p.socialAccountId)));
 
-  const query = `?tab=messages&conversation=${conversationId}&chunk=${chunkId}`;
+  const query = `?tab=messages&conversation=${conversationId}&${highlightParam}`;
   const person = participants.find((p) => p.personId && p.personId !== meId);
   const account = participants.find((p) => p.socialAccountId && !meAccounts.has(p.socialAccountId));
   const href = meInChat || (!person && !account)

@@ -12,6 +12,7 @@ import {
   canonicalize,
   claimRequestSchema,
   lookupRequestSchema,
+  mediaRefsRequestSchema,
   mediaUrlsRequestSchema,
   pullQuerySchema,
   pushRequestSchema,
@@ -26,10 +27,12 @@ import {
   type ClaimInfo,
   type Commit,
   type HandshakeResponse,
+  type MediaRefsResponse,
   type MergeResponse,
   type PushResult,
   type StoredCommit,
   type UnsignedCommit,
+  type UploadIntentRequest,
 } from "@centrifuge/protocol";
 import {
   computeCommitHash,
@@ -39,6 +42,19 @@ import {
   verifyCommit,
   verifyRequest,
 } from "@centrifuge/protocol/node";
+
+export type FakeMediaRef = NonNullable<MediaRefsResponse["refs"][string]>;
+
+export interface FakeMediaMeta {
+  sha256: string;
+  mime: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  phash: string | null;
+  quality: "lq" | "hq";
+  ref?: string;
+}
 
 export interface FakeCentrifuge {
   url: string;
@@ -61,12 +77,25 @@ export interface FakeCentrifuge {
   filterBySubscription?: boolean;
   /** Next push results to return instead of accepting, consumed in order, e.g. [{ status: "conflict" }]. */
   scriptPush(results: Array<Partial<PushResult> & { status: PushResult["status"] }>): void;
+  /** Next upload-intent ref outcomes, consumed in order when `ref` is present. */
+  scriptUploadIntentRef(results: Array<"linked" | { refError: string }>): void;
+  /**
+   * Whether this fake can redeem refs, like a Centrifuge on a shared PRM-S3 with
+   * a matching dedup_group. Off by default: like the real server, upload-intent
+   * then answers "upload" + refError "ContentRefNotSupported" for any `ref`.
+   */
+  refsEnabled: boolean;
+  /** Optional dynamic handler for upload-intent requests that include `ref`. */
+  uploadIntentRefHandler?: (req: UploadIntentRequest) => { status: "linked" } | { status: "upload"; refError: string } | null | undefined;
   /** Adds a commit as if `other` (or the server, for unmerge) had pushed it; also emits SSE `commits`. */
   injectRemote(draft: Omit<UnsignedCommit, "authorInstance">, as?: "other" | "server"): StoredCommit;
   injectAlert(a: Omit<Alert, "id" | "signature" | "createdAt">): Alert;
   analysis: Map<string, AnalysisCurrent>;
   claims: Map<string, ClaimInfo>;
   media: Map<string, Buffer>;
+  mediaMeta: Map<string, FakeMediaMeta>;
+  mediaRefs: Map<string, FakeMediaRef | null>;
+  mediaRefsHandler?: (sha256s: string[], aud: string) => Record<string, FakeMediaRef | null>;
   requests: Array<{ method: string; path: string; body: unknown }>;
   close(): Promise<void>;
 }
@@ -126,10 +155,13 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
   const analysis = new Map<string, AnalysisCurrent>();
   const claims = new Map<string, ClaimInfo>();
   const media = new Map<string, Buffer>();
-  const pendingUploads = new Map<string, string>();
+  const mediaMeta = new Map<string, FakeMediaMeta>();
+  const mediaRefs = new Map<string, FakeMediaRef | null>();
+  const pendingUploads = new Map<string, FakeMediaMeta>();
   const alerts: Alert[] = [];
   const ackedAlerts = new Set<string>();
   const scriptedPush: Array<Partial<PushResult> & { status: PushResult["status"] }> = [];
+  const scriptedUploadIntentRefs: Array<"linked" | { refError: string }> = [];
   const requests: Array<{ method: string; path: string; body: unknown }> = [];
   const sseClients = new Set<Response>();
 
@@ -183,10 +215,11 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
 
   // Presigned media endpoints (no request signature required)
   app.put("/_upload/:key", express.raw({ type: "*/*", limit: "50mb" }), (req, res) => {
-    const sha256 = pendingUploads.get(req.params.key);
-    if (!sha256) return sendError(res, 404, "not_found", "Upload key not found");
+    const meta = pendingUploads.get(req.params.key);
+    if (!meta) return sendError(res, 404, "not_found", "Upload key not found");
     const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body ?? "");
-    media.set(sha256, buf);
+    media.set(meta.sha256, buf);
+    mediaMeta.set(meta.sha256, meta);
     pendingUploads.delete(req.params.key);
     res.status(200).send("");
   });
@@ -450,15 +483,57 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
   v1.post("/media/upload-intent", (req, res) => {
     const parsed = uploadIntentRequestSchema.safeParse(req.body);
     if (!parsed.success) return sendError(res, 400, "invalid_request", "Invalid upload intent", parsed.error.flatten());
-    if (media.has(parsed.data.sha256)) return res.json({ status: "exists" });
+    const { sha256, size, mime, width, height, quality, ref, phash } = parsed.data;
+    if (media.has(sha256)) {
+      const existing = mediaMeta.get(sha256);
+      if (phash !== undefined) {
+        if (existing) {
+          if (existing.phash === null) existing.phash = phash;
+        } else {
+          mediaMeta.set(sha256, { sha256, mime, size, width, height, phash, quality });
+        }
+      }
+      return res.json({ status: "exists" });
+    }
+    const meta: FakeMediaMeta = {
+      sha256,
+      mime,
+      size,
+      width,
+      height,
+      phash: phash ?? null,
+      quality,
+      ...(ref !== undefined ? { ref } : {}),
+    };
+    let refError: string | undefined;
+    if (ref !== undefined) {
+      let decision: { status: "linked" } | { status: "upload"; refError: string } | null | undefined;
+      if (scriptedUploadIntentRefs.length > 0) {
+        const next = scriptedUploadIntentRefs.shift()!;
+        decision = next === "linked" ? { status: "linked" } : { status: "upload", refError: next.refError };
+      } else if (fake.uploadIntentRefHandler) {
+        decision = fake.uploadIntentRefHandler(parsed.data);
+      }
+      if (!decision) {
+        // Default mirrors the real server: linked only when refs work here.
+        decision = fake.refsEnabled ? { status: "linked" } : { status: "upload", refError: "ContentRefNotSupported" };
+      }
+      if (decision.status === "linked") {
+        mediaMeta.set(sha256, meta);
+        return res.json({ status: "linked" });
+      }
+      refError = decision.refError;
+    }
     const key = randomUUID();
-    pendingUploads.set(key, parsed.data.sha256);
+    pendingUploads.set(key, meta);
     res.json({
       status: "upload",
       url: `${fake.url}/_upload/${key}`,
-      headers: { "content-type": parsed.data.mime },
+      // The real server signs the checksum too: base64 of the raw 32-byte sha256.
+      headers: { "content-type": mime, "x-amz-checksum-sha256": Buffer.from(sha256, "hex").toString("base64") },
       key,
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      ...(refError !== undefined ? { refError } : {}),
     });
   });
 
@@ -470,6 +545,19 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
       urls[h] = media.has(h) ? `${fake.url}/_media/${h}` : null;
     }
     res.json({ urls });
+  });
+
+  v1.post("/media/refs", (req, res) => {
+    const parsed = mediaRefsRequestSchema.safeParse(req.body);
+    if (!parsed.success) return sendError(res, 400, "invalid_request", "Invalid media refs request", parsed.error.flatten());
+    if (fake.mediaRefsHandler) {
+      return res.json({ refs: fake.mediaRefsHandler(parsed.data.sha256s, parsed.data.aud) });
+    }
+    const refs: Record<string, FakeMediaRef | null> = {};
+    for (const h of parsed.data.sha256s) {
+      refs[h] = mediaRefs.get(h) ?? null;
+    }
+    res.json({ refs });
   });
 
   v1.post("/analysis/lookup", (req, res) => {
@@ -566,9 +654,15 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
     analysis,
     claims,
     media,
+    mediaMeta,
+    mediaRefs,
+    refsEnabled: false,
     requests,
     scriptPush(results) {
       scriptedPush.push(...results);
+    },
+    scriptUploadIntentRef(results) {
+      scriptedUploadIntentRefs.push(...results);
     },
     injectRemote(draft, as = "other") {
       const authorInstance = as === "server" ? "server" : other.uuid;

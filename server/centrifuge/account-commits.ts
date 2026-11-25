@@ -16,6 +16,7 @@ import { centrifugeEnabled } from "./config";
 import type { DbExec } from "./db-exec";
 import { typeIdToSlug } from "./fields-map";
 import { enqueueCommit } from "./outbox";
+import { getSendPolicy, sendPolicyAllowsStubs } from "./policies";
 import { mayPushAccount } from "./share";
 
 const CHUNK = 500;
@@ -104,9 +105,10 @@ export async function ensureAccountCreated(
   return (await ensureAccountCreatedDetailed(tx, localId, source, observedAt)) !== false;
 }
 
-/** Batched ensureStubCreated. Stubs are allowed in every share mode; merged/banned/parked never. */
+/** Batched ensureStubCreated. Stubs are allowed in every share mode and every send policy but "none"; merged/banned/parked never. */
 export async function ensureStubsCreated(tx: DbExec, localIds: string[], observedAt: Date): Promise<void> {
   if (!centrifugeEnabled() || localIds.length === 0) return;
+  if (!sendPolicyAllowsStubs(await getSendPolicy(tx))) return;
   const unique = [...new Set(localIds)];
   const queued = await idsWithQueuedCreate(tx, unique);
   for (const batch of chunks(unique.filter((id) => !queued.has(id)))) {
@@ -224,9 +226,14 @@ export async function enqueueFollowBatch(
 }
 
 /** Create commit (if needed) + one set commit with every shared field + sent notes. */
-export async function enqueueFullAccount(tx: DbExec, localId: string, source = "prm-compute"): Promise<void> {
+export async function enqueueFullAccount(
+  tx: DbExec,
+  localId: string,
+  source = "prm-compute",
+  observedAt: Date = new Date(),
+): Promise<void> {
   if (!centrifugeEnabled()) return;
-  const now = new Date();
+  const now = observedAt;
   const created = await ensureAccountCreatedDetailed(tx, localId, source, now);
   if (created === false) return;
   const row = await loadAccount(tx, localId);

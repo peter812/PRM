@@ -3,11 +3,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
 import { Loader2 } from "lucide-react";
 
-/** Resolves a message-chunk search hit to the chat page that shows it, then replaces itself with that page. */
+/**
+ * Resolves a search hit to the chat page that shows it, then replaces itself with that page.
+ * /message-chunks/:id opens a chunk of messages; /message/:id opens one message.
+ */
 export default function MessageChunkRedirect() {
   const { id } = useParams<{ id: string }>();
-  const [, navigate] = useLocation();
-  const { data, error } = useQuery<{ href: string }>({ queryKey: [`/api/message-chunks/${id}`] });
+  const [location, navigate] = useLocation();
+  const link = location.startsWith("/message/") ? `/api/messages/${id}/link` : `/api/message-chunks/${id}`;
+  const { data, error } = useQuery<{ href: string }>({ queryKey: [link] });
 
   useEffect(() => {
     if (data?.href) navigate(data.href, { replace: true });

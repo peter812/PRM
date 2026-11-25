@@ -34,8 +34,8 @@ import {
   ScrollText,
   Cable,
   Share2,
+  MessageSquareText,
 } from "lucide-react";
-import { useCentrifugeStatus } from "@/lib/centrifuge";
 import {
   Sidebar,
   SidebarContent,
@@ -93,6 +93,7 @@ export const settingsMenuItems: MenuItem[] = [
       { title: "Chrome Extension", url: "/settings/chrome-extension", icon: Chrome },
       { title: "Search Options", url: "/settings/search", icon: Search },
       { title: "Maps", url: "/settings/maps", icon: Globe },
+      { title: "SMS", url: "/settings/sms", icon: MessageSquareText },
       { title: "Data Types", url: "/settings/data-types", icon: Layers },
       { title: "Delete Options", url: "/settings/delete", icon: Trash2 },
     ],
@@ -174,7 +175,6 @@ export const settingsMenuItems: MenuItem[] = [
 
 export function SettingsSidebar() {
   const [location] = useLocation();
-  const { data: centrifugeStatus } = useCentrifugeStatus();
 
   const isImportExportActive = location.startsWith("/settings/import-export");
   const isInstagramActive = location.startsWith("/settings/instagram");
@@ -184,6 +184,7 @@ export function SettingsSidebar() {
     location.startsWith("/settings/chrome-extension") ||
     location.startsWith("/settings/search") ||
     location.startsWith("/settings/maps") ||
+    location.startsWith("/settings/sms") ||
     location.startsWith("/settings/data-types") ||
     location.startsWith("/settings/delete");
   const isApiDocsActive = location.startsWith("/settings/api");
@@ -210,9 +211,8 @@ export function SettingsSidebar() {
     }
   }
 
-  const visibleItems = settingsMenuItems.filter(
-    (item) => item.url !== "/settings/centrifuge" || centrifugeStatus?.enabled === true,
-  );
+  // Centrifuge is always listed: its page is where the endpoint is set up and switched on.
+  const visibleItems = settingsMenuItems;
 
   return (
     <Sidebar>

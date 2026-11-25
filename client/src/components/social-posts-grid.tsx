@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
-import { Heart, MessageCircle, ImageIcon } from "lucide-react";
+import { Heart, MessageCircle, ImageIcon, Video } from "lucide-react";
+import { postHasVideo } from "@/components/post-detail-dialog";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,7 @@ function SocialPostCard<P extends SocialAccountPost>({
         {images.length > 1 && (
           <div className="absolute top-2 right-2 bg-black/60 text-white text-xs px-1.5 py-0.5 rounded">{images.length}</div>
         )}
+        {postHasVideo(post) && <Video className="absolute top-2 left-2 h-4 w-4 text-white drop-shadow" data-testid={`icon-post-video-${post.id}`} />}
       </div>
 
       {/* Post info */}
