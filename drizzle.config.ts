@@ -2,7 +2,7 @@ import { defineConfig } from "drizzle-kit";
 import fs from "fs";
 import dotenv from "dotenv";
 
-if (!fs.existsSync("/.dockerenv")) {
+if (process.env.VITEST !== "true" && !fs.existsSync("/.dockerenv")) {
   dotenv.config({ override: true });
 }
 

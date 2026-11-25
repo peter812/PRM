@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, date, integer, serial, boolean, jsonb, real, unique, uniqueIndex, AnyPgColumn, index, primaryKey } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, date, integer, serial, bigserial, boolean, jsonb, real, unique, uniqueIndex, AnyPgColumn, index, primaryKey } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
@@ -397,6 +397,21 @@ export const socialAccounts = pgTable("social_accounts", {
   aiSummaryModel: text("ai_summary_model"),
   // Durable facts the summary LLM pulled from the user's image fixes (image-append-plan.md).
   aiBackendNotes: jsonb("ai_backend_notes").$type<AiBackendNote[]>().notNull().default(sql`'[]'::jsonb`),
+  // ── Centrifuge integration ──
+  centrifugeId: varchar("centrifuge_id"),
+  headCommitHash: text("head_commit_hash"),
+  lastUpdatedByInstance: text("last_updated_by_instance"),
+  lastUpdatedByNickname: text("last_updated_by_nickname"),
+  shareToCentrifuge: boolean("share_to_centrifuge").notNull().default(false),
+  centrifugeSubscribed: boolean("centrifuge_subscribed").notNull().default(false),
+  imageSha256: text("image_sha256"),
+  imageQuality: text("image_quality"), // 'lq' | 'hq'
+  mergedInto: varchar("merged_into").references((): AnyPgColumn => socialAccounts.id, { onDelete: "set null" }),
+  mergedAt: timestamp("merged_at"),
+  pendingTypeName: text("pending_type_name"),
+  bannedAt: timestamp("banned_at"),
+  // DECISION: cf_field_observed_at is not in PLAN §15.2; PRM needs it to apply "newest observedAt wins per field" (B9) when pulling.
+  cfFieldObservedAt: jsonb("cf_field_observed_at").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [
   index("social_accounts_username_idx").on(t.username),
@@ -408,6 +423,8 @@ export const socialAccounts = pgTable("social_accounts", {
   index("social_accounts_interest_level_idx").on(t.interestLevel),
   index("social_accounts_scan_due_idx").on(t.scanDueAt).where(sql`scan_due_at IS NOT NULL`),
   uniqueIndex("social_accounts_instagram_user_id_idx").on(t.instagramUserId).where(sql`instagram_user_id IS NOT NULL`),
+  uniqueIndex("social_accounts_centrifuge_id_idx").on(t.centrifugeId).where(sql`centrifuge_id IS NOT NULL`),
+  index("social_accounts_merged_into_idx").on(t.mergedInto).where(sql`merged_into IS NOT NULL`),
 ]);
 
 // One row per day of social_accounts totals, written by the daily stats scheduler.
@@ -589,6 +606,14 @@ export const socialAccountHistory = pgTable("social_account_history", {
   // observedViaAccountId plus the count columns — which is what keeps a
   // 10k-follower import to roughly 2 MB of journal instead of 20 MB.
   delta: jsonb("delta"),
+  // ── Centrifuge integration ──
+  commitHash: text("commit_hash").unique(),
+  authorInstance: text("author_instance"),
+  authorNickname: text("author_nickname"),
+  origin: text("origin").notNull().default("local"),
+  isAnalysis: boolean("is_analysis").notNull().default(false),
+  analysisKind: text("analysis_kind"),
+  analysisModel: text("analysis_model"),
 }, (t) => [
   index("social_account_history_account_idx").on(t.socialAccountId, t.detectedAt),
   // Partial on 'direct' — see db-init.ts. Neighbour rows are the bulk of this table
@@ -678,6 +703,13 @@ export const socialAccountPosts = pgTable("social_account_posts", {
   captureType: text("capture_type").$type<StoryCaptureType>(), // stories only; null on posts and reels
   vectorId: text("vector_id"),
   vectorSyncedAt: timestamp("vector_synced_at"),
+  // ── Centrifuge integration ──
+  centrifugeId: varchar("centrifuge_id"),
+  headCommitHash: text("head_commit_hash"),
+  mediaSha256s: jsonb("media_sha256s").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  videoTranscriptModel: text("video_transcript_model"),
+  // DECISION: cf_field_observed_at is not in PLAN §15.2; PRM needs it to apply "newest observedAt wins per field" (B9) when pulling.
+  cfFieldObservedAt: jsonb("cf_field_observed_at").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => [
@@ -687,6 +719,7 @@ export const socialAccountPosts = pgTable("social_account_posts", {
   index("social_account_posts_instagram_pk_idx").on(t.instagramPk),
   index("social_account_posts_coauthor_account_ids_idx").using("gin", t.coauthorAccountIds),
   index("idx_social_account_posts_account_active_type_posted").on(t.socialAccountId, t.isDeleted, t.postType, t.postedAt),
+  uniqueIndex("social_account_posts_centrifuge_id_idx").on(t.centrifugeId).where(sql`centrifuge_id IS NOT NULL`),
 ]);
 
 // Who a post tags, as a tagged tracking job saw it on that account's Tagged tab
@@ -717,8 +750,12 @@ export const instagramHighlights = pgTable("instagram_highlights", {
   firstSeenAt: timestamp("first_seen_at").notNull().defaultNow(),
   lastSeenAt: timestamp("last_seen_at").notNull().defaultNow(),
   deletedSeenAt: timestamp("deleted_seen_at"), // null while the set is live
+  // DECISION: PLAN §15.2 doesn't list these, but sub-plan 22 syncs highlights as their own entity and needs them.
+  centrifugeId: varchar("centrifuge_id"),
+  headCommitHash: text("head_commit_hash"),
 }, (t) => [
   uniqueIndex("instagram_highlights_account_ig_idx").on(t.socialAccountId, t.instagramId),
+  uniqueIndex("instagram_highlights_centrifuge_id_idx").on(t.centrifugeId).where(sql`centrifuge_id IS NOT NULL`),
 ]);
 
 // One stint of a story in a highlight. A story taken out and put back gets a
@@ -823,6 +860,11 @@ export const photos = pgTable("photos", {
   perceptualHash: text("perceptual_hash"), // 64-bit dHash as hex; same picture at any size hashes alike
   vectorId: text("vector_id"),
   vectorSyncedAt: timestamp("vector_synced_at"),
+  // ── Centrifuge integration ──
+  centrifugeAnalysis: jsonb("centrifuge_analysis").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+  imageDescriptionModel: text("image_description_model"),
+  ocrModel: text("ocr_model"),
+  metadataModel: text("metadata_model"),
 }, (table) => ({
   faceUuidsGinIdx: index("photos_face_uuids_gin_idx").using("gin", table.faceUuids),
   facialIdsGinIdx: index("photos_facial_ids_gin_idx").using("gin", table.facialIds),
@@ -993,6 +1035,10 @@ export const faces = pgTable("faces", {
   honeypot: text("honeypot"), // 'manual' (sent by a person) | 'auto' (matched a manual one) | 'released' (taken back out); null = never in it. In the honey pot = also dismissed_at (honey-pot-plan.md)
   honeypotAt: timestamp("honeypot_at", { withTimezone: true }), // when it entered the honey pot
   honeypotScore: real("honeypot_score"), // 'auto' only: best similarity to a manual honey pot face
+  // ── Centrifuge integration ──
+  centrifugeAnalysisId: text("centrifuge_analysis_id"),
+  faceIndex: integer("face_index"),
+  model: text("model"),
 }, (t) => [
   index("faces_photo_id_idx").on(t.photoId),
   index("faces_personface_uuid_idx").on(t.personfaceUuid),
@@ -1975,6 +2021,8 @@ export const insertSocialAccountPostSchema = createInsertSchema(socialAccountPos
   })
   .extend({
     coauthorAccountIds: z.array(z.string()).optional(),
+    mediaSha256s: z.array(z.string()).optional(),
+    cfFieldObservedAt: z.record(z.string()).optional(),
   });
 
 export const insertSocialPostCommentSchema = createInsertSchema(socialPostComments).omit({
@@ -2836,5 +2884,116 @@ export const applyDescribeMeSchema = z.object({
   bullets: z.array(z.string().trim().min(1)).max(50).optional(), // legacy compatibility
 });
 export type ApplyDescribeMeInput = z.infer<typeof applyDescribeMeSchema>;
+
+// ── Centrifuge integration tables ─────────────────────────────────────────────
+
+export const accountMerges = pgTable("account_merges", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  survivorId: varchar("survivor_id").notNull(),
+  duplicateId: varchar("duplicate_id").notNull(),
+  mergeCommitHash: text("merge_commit_hash").unique(),
+  duplicateSnapshot: jsonb("duplicate_snapshot").notNull(),
+  moved: jsonb("moved").notNull(),
+  origin: text("origin").notNull(), // 'local' | 'remote'
+  mergedAt: timestamp("merged_at").notNull().defaultNow(),
+  undoneAt: timestamp("undone_at"),
+  undoneByAdmin: text("undone_by_admin"),
+}, (t) => [
+  index("account_merges_duplicate_id_idx").on(t.duplicateId),
+  index("account_merges_survivor_id_idx").on(t.survivorId),
+]);
+
+export const centrifugeOutbox = pgTable("centrifuge_outbox", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  kind: text("kind").notNull(), // 'observation' | 'analysis' | 'edit'
+  localEntityId: varchar("local_entity_id").notNull(),
+  commit: jsonb("commit").notNull(),
+  status: text("status").notNull().default("pending"), // 'pending' | 'sent' | 'failed' | 'conflict'
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  result: jsonb("result"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  sentAt: timestamp("sent_at"),
+}, (t) => [
+  index("centrifuge_outbox_status_id_idx").on(t.status, t.id),
+]);
+
+export const centrifugeSyncState = pgTable("centrifuge_sync_state", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const centrifugeMediaJobs = pgTable("centrifuge_media_jobs", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  sha256: text("sha256").notNull(),
+  target: jsonb("target").notNull(),
+  status: text("status").notNull().default("pending"), // 'pending' | 'done' | 'failed'
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  nextAttemptAt: timestamp("next_attempt_at").notNull().defaultNow(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  unique("centrifuge_media_jobs_sha256_target_uniq").on(t.sha256, t.target),
+  index("centrifuge_media_jobs_status_next_attempt_idx").on(t.status, t.nextAttemptAt),
+]);
+
+export const centrifugeBlocklist = pgTable("centrifuge_blocklist", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  centrifugeId: varchar("centrifuge_id"),
+  accountId: varchar("account_id").references(() => socialAccounts.id, { onDelete: "set null" }),
+  typeId: varchar("type_id"),
+  platformUserId: text("platform_user_id"),
+  username: text("username"),
+  reason: text("reason").notNull(), // 'deleted' | 'banned'
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("centrifuge_blocklist_centrifuge_id_idx").on(t.centrifugeId),
+  index("centrifuge_blocklist_type_platform_idx").on(t.typeId, t.platformUserId),
+  index("centrifuge_blocklist_type_lower_username_idx").on(t.typeId, sql`lower(${t.username})`),
+]);
+
+// DECISION: centrifuge_analysis_history is not in PLAN §15.2. It holds pulled analysis results
+// that are not written onto the photo/post/account (D46 "store it only as a history row", PLAN §15.4 step 4).
+export const centrifugeAnalysisHistory = pgTable("centrifuge_analysis_history", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  target: text("target").notNull(),
+  kind: text("kind").notNull(),
+  commitHash: text("commit_hash").notNull().unique(),
+  basedOn: text("based_on").notNull(),
+  model: text("model").notNull(),
+  authorInstance: text("author_instance"),
+  authorNickname: text("author_nickname"),
+  result: jsonb("result").notNull(),
+  acceptedAt: timestamp("accepted_at").notNull(),
+  isOwn: boolean("is_own").notNull().default(false),
+}, (t) => [
+  index("centrifuge_analysis_history_target_kind_idx").on(t.target, t.kind),
+]);
+
+export const insertAccountMergeSchema = createInsertSchema(accountMerges).omit({ id: true, mergedAt: true });
+export type AccountMerge = typeof accountMerges.$inferSelect;
+export type InsertAccountMerge = z.infer<typeof insertAccountMergeSchema>;
+
+export const insertCentrifugeOutboxSchema = createInsertSchema(centrifugeOutbox).omit({ id: true, createdAt: true });
+export type CentrifugeOutbox = typeof centrifugeOutbox.$inferSelect;
+export type InsertCentrifugeOutbox = z.infer<typeof insertCentrifugeOutboxSchema>;
+
+export const insertCentrifugeSyncStateSchema = createInsertSchema(centrifugeSyncState).omit({ updatedAt: true });
+export type CentrifugeSyncState = typeof centrifugeSyncState.$inferSelect;
+export type InsertCentrifugeSyncState = z.infer<typeof insertCentrifugeSyncStateSchema>;
+
+export const insertCentrifugeMediaJobSchema = createInsertSchema(centrifugeMediaJobs).omit({ id: true, createdAt: true });
+export type CentrifugeMediaJob = typeof centrifugeMediaJobs.$inferSelect;
+export type InsertCentrifugeMediaJob = z.infer<typeof insertCentrifugeMediaJobSchema>;
+
+export const insertCentrifugeBlocklistSchema = createInsertSchema(centrifugeBlocklist).omit({ id: true, createdAt: true });
+export type CentrifugeBlocklist = typeof centrifugeBlocklist.$inferSelect;
+export type InsertCentrifugeBlocklist = z.infer<typeof insertCentrifugeBlocklistSchema>;
+
+export const insertCentrifugeAnalysisHistorySchema = createInsertSchema(centrifugeAnalysisHistory).omit({ id: true });
+export type CentrifugeAnalysisHistory = typeof centrifugeAnalysisHistory.$inferSelect;
+export type InsertCentrifugeAnalysisHistory = z.infer<typeof insertCentrifugeAnalysisHistorySchema>;
+
 
 

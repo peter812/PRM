@@ -8,6 +8,8 @@ import crypto from "crypto";
 import { z } from "zod";
 import { isSafeHttpUrl, sanitizeHttpUrl } from "../url-validation";
 import { eq, ne, sql, isNotNull, isNull, and, inArray, notInArray, desc, or } from "drizzle-orm";
+import { accountTypeSlugSchema, matchAccountTypeByName } from "@centrifuge/protocol";
+import { slugToTypeId, typeIdToSlug } from "../centrifuge/fields-map";
 import {
   insertPersonSchema,
   insertNoteSchema,
@@ -46,6 +48,7 @@ import Papa from "papaparse";
 import { sendApiError, ErrorCodes } from "../middleware/error-handler";
 import { resolvePhotoSource } from "../photo-source";
 import { recordAccountProfileChanges } from "../social-account-history";
+import { pushAccountEdit } from "../centrifuge/account-edit";
 import { ingestManualProfileImage } from "../profile-image";
 import { profilePhotos, recognizeProfilePhotos, noFaceImpact, setAccountNoFace, RecognitionRequestError, ComputeUnreachableError } from "../recognition";
 import { banImpact, setAccountBan } from "../banned-actions";
@@ -299,10 +302,13 @@ export function registerRoutes(app: Express) {
         }
         xml += '  </social_account_types>\n';
   
+        const typeById = new Map(allSocialAccountTypes.map((t) => [t.id, t]));
         xml += '  <social_accounts>\n';
         for (const account of accounts) {
           const accountFollowers = followersMap.get(account.id) || [];
           const accountFollowing = followingMap.get(account.id) || [];
+          const typeSlug = typeIdToSlug(account.typeId);
+          const typeRow = account.typeId ? typeById.get(account.typeId) : undefined;
           xml += '    <social_account>\n';
           xml += `      <id>${escapeXml(account.id)}</id>\n`;
           xml += `      <username>${escapeXml(account.username)}</username>\n`;
@@ -311,6 +317,9 @@ export function registerRoutes(app: Express) {
           xml += `      <account_url>${escapeXml(account.currentProfile?.accountUrl || "")}</account_url>\n`;
           xml += `      <owner_uuid>${escapeXml(account.ownerUuid || "")}</owner_uuid>\n`;
           xml += `      <type_id>${escapeXml(account.typeId || "")}</type_id>\n`;
+          if (typeSlug) {
+            xml += `      <type slug="${escapeXml(typeSlug)}">${escapeXml(typeRow?.name || typeSlug)}</type>\n`;
+          }
           xml += `      <image_url>${escapeXml(account.currentProfile?.imageUrl || "")}</image_url>\n`;
           xml += `      <notes></notes>\n`;
           xml += `      <following>${arrayToXml(accountFollowing, "account_id")}</following>\n`;
@@ -388,29 +397,14 @@ export function registerRoutes(app: Express) {
         const socialAccountIdMap = new Map<string, string>();
         const allSocialAccounts = await storage.getAllSocialAccounts();
   
+        const xmlTypeIdToName = new Map<string, string>();
         const socialAccountTypeBlocks = parseAllTags("social_account_type", xmlText);
         for (const block of socialAccountTypeBlocks) {
-          try {
-            const id = unescapeXml(parseXmlTag("id", block));
-            const name = unescapeXml(parseXmlTag("name", block));
-            const color = unescapeXml(parseXmlTag("color", block));
-  
-            if (!id || !name || !color) {
-              failedCounts.socialAccountTypes++;
-              continue;
-            }
-  
-            const existing = await storage.getSocialAccountTypeById(id);
-            if (existing) {
-              skippedCounts.socialAccountTypes++;
-              continue;
-            }
-  
-            await storage.createSocialAccountTypeWithId({ id, name, color });
-            importedCounts.socialAccountTypes++;
-          } catch (error) {
-            console.error("Error importing social account type:", error);
-            failedCounts.socialAccountTypes++;
+          const id = unescapeXml(parseXmlTag("id", block));
+          const name = unescapeXml(parseXmlTag("name", block));
+          if (id && name) {
+            xmlTypeIdToName.set(id, name);
+            skippedCounts.socialAccountTypes++;
           }
         }
   
@@ -443,13 +437,34 @@ export function registerRoutes(app: Express) {
             const bio = unescapeXml(parseXmlTag("bio", block));
             const accountUrl = unescapeXml(parseXmlTag("account_url", block));
             const ownerUuid = unescapeXml(parseXmlTag("owner_uuid", block));
-            const typeId = unescapeXml(parseXmlTag("type_id", block));
+            const rawTypeId = unescapeXml(parseXmlTag("type_id", block));
+            const typeTagMatch = block.match(/<type(?:\s+slug=["']([^"']*)["'])?[^>]*>([\s\S]*?)<\/type>/i);
+            const typeSlugRaw = typeTagMatch?.[1] ? unescapeXml(typeTagMatch[1]) : "";
+            const typeNameFromTag = typeTagMatch?.[2] ? unescapeXml(typeTagMatch[2]) : "";
+            const typeNameFallback = typeNameFromTag || (rawTypeId ? xmlTypeIdToName.get(rawTypeId) || "" : "");
+
+            let resolvedTypeId: string | null = null;
+            let pendingTypeName: string | null = null;
+            const parsedSlug = typeSlugRaw ? accountTypeSlugSchema.safeParse(typeSlugRaw) : null;
+            if (parsedSlug?.success) {
+              resolvedTypeId = slugToTypeId(parsedSlug.data);
+            } else if (rawTypeId && typeIdToSlug(rawTypeId)) {
+              resolvedTypeId = rawTypeId;
+            } else if (typeNameFallback) {
+              const matchedSlug = matchAccountTypeByName(typeNameFallback);
+              if (matchedSlug) {
+                resolvedTypeId = slugToTypeId(matchedSlug);
+              } else {
+                pendingTypeName = typeNameFallback;
+              }
+            }
+
             const imageUrl = unescapeXml(parseXmlTag("image_url", block));
             const following = parseXmlArray("following", "account_id", block);
             const followers = parseXmlArray("followers", "account_id", block);
   
             const existing = allSocialAccounts.find(
-              acc => acc.id === id || (acc.username.toLowerCase() === username.toLowerCase() && acc.typeId === (typeId || null))
+              acc => acc.id === id || (acc.username.toLowerCase() === username.toLowerCase() && acc.typeId === resolvedTypeId)
             );
             if (existing) {
               skippedCounts.socialAccounts++;
@@ -463,7 +478,8 @@ export function registerRoutes(app: Express) {
               id,
               username,
               ownerUuid: ownerUuid || null,
-              typeId: typeId || null,
+              typeId: resolvedTypeId,
+              pendingTypeName,
               // These are columns on the account now, so they go in with the insert
               // rather than as a second write against a separate table.
               nickname: nickname || null,
@@ -678,8 +694,25 @@ export function registerRoutes(app: Express) {
         }
 
         if (Object.keys(registryFields).length > 0) {
+          // Type and hand-edited name changes are Centrifuge edits: pushed first, saved only if accepted.
+          const edit = await pushAccountEdit({
+            id,
+            existing,
+            fields: registryFields,
+            image: changes.image,
+            expectedHeadHash: body.expectedHeadHash,
+          });
+          if (edit.kind === "conflict") {
+            return res.status(409).json({ code: "centrifuge_conflict", error: "This account changed on Centrifuge", head: edit.head });
+          }
+          if (edit.kind === "unreachable") {
+            return res.status(503).json({ code: "centrifuge_unreachable", error: edit.message });
+          }
+          if (edit.kind === "failed") {
+            return res.status(502).json({ code: "centrifuge_rejected", error: "Centrifuge rejected the edit", result: edit.result });
+          }
           await storage.updateSocialAccount(id, registryFields);
-          await recordAccountProfileChanges(id, changes, existing);
+          await recordAccountProfileChanges(id, changes, existing, "manual", { skipCommit: edit.kind === "pushed" });
         }
 
         // Tracking fields re-spread the due dates, so they go through their own writer.
@@ -1300,45 +1333,6 @@ export function registerRoutes(app: Express) {
       } catch (error) {
         console.error("Error fetching social account type:", error);
         res.status(500).json({ error: "Failed to fetch social account type" });
-      }
-    });
-  
-    app.post("/api/social-account-types", async (req, res) => {
-      try {
-        const validatedData = insertSocialAccountTypeSchema.parse(req.body);
-        const type = await storage.createSocialAccountType(validatedData);
-        res.status(201).json(type);
-      } catch (error) {
-        console.error("Error creating social account type:", error);
-        res.status(400).json({ error: "Failed to create social account type" });
-      }
-    });
-  
-    app.patch("/api/social-account-types/:id", async (req, res) => {
-      try {
-        const id = req.params.id;
-        const validatedData = insertSocialAccountTypeSchema.partial().parse(req.body);
-        const type = await storage.updateSocialAccountType(id, validatedData);
-  
-        if (!type) {
-          return res.status(404).json({ error: "Social account type not found" });
-        }
-  
-        res.json(type);
-      } catch (error) {
-        console.error("Error updating social account type:", error);
-        res.status(400).json({ error: "Failed to update social account type" });
-      }
-    });
-  
-    app.delete("/api/social-account-types/:id", async (req, res) => {
-      try {
-        const id = req.params.id;
-        await storage.deleteSocialAccountType(id);
-        res.json({ success: true });
-      } catch (error) {
-        console.error("Error deleting social account type:", error);
-        res.status(500).json({ error: "Failed to delete social account type" });
       }
     });
   
@@ -2895,8 +2889,24 @@ export function registerRoutes(app: Express) {
         }
 
         if (Object.keys(registryFields).length > 0) {
+          const edit = await pushAccountEdit({
+            id,
+            existing,
+            fields: registryFields,
+            image: changes.image,
+            expectedHeadHash: body.expectedHeadHash,
+          });
+          if (edit.kind === "conflict") {
+            return res.status(409).json({ code: "centrifuge_conflict", error: "This account changed on Centrifuge", head: edit.head });
+          }
+          if (edit.kind === "unreachable") {
+            return res.status(503).json({ code: "centrifuge_unreachable", error: edit.message });
+          }
+          if (edit.kind === "failed") {
+            return res.status(502).json({ code: "centrifuge_rejected", error: "Centrifuge rejected the edit", result: edit.result });
+          }
           await storage.updateSocialAccount(id, registryFields);
-          await recordAccountProfileChanges(id, changes, existing);
+          await recordAccountProfileChanges(id, changes, existing, "manual", { skipCommit: edit.kind === "pushed" });
         }
 
         // Broadcast SSE event

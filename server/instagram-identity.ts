@@ -12,7 +12,8 @@ import { socialAccounts, type SocialAccount } from "@shared/schema";
 import { INSTAGRAM_TYPE_ID } from "@shared/constants";
 import { recordAccountProfileChanges } from "./social-account-history";
 import { resolveIssues } from "./account-issues";
-import { mergeSocialAccounts } from "./account-merge";
+import { CentrifugeConflictError, mergeSocialAccounts } from "./account-merge";
+import { afterAccountUpdate } from "./centrifuge/writers";
 
 /** A scraped user's id, or null when the row has none worth trusting. */
 export const instagramPkOf = (row: { pk?: unknown } | null | undefined): string | null => {
@@ -28,8 +29,16 @@ async function journalRename(account: SocialAccount, username: string) {
 
 /** The same Instagram user under two rows: `survivor` takes in everything the other learned. */
 async function fold(survivorId: string, duplicate: { id: string; vectorId: string | null }) {
-  await mergeSocialAccounts(survivorId, duplicate.id);
-  if (duplicate.vectorId) void deleteEntityVector("social_account", duplicate.vectorId);
+  try {
+    await mergeSocialAccounts(survivorId, duplicate.id);
+    if (duplicate.vectorId) void deleteEntityVector("social_account", duplicate.vectorId);
+  } catch (err) {
+    if (err instanceof CentrifugeConflictError) {
+      console.warn(`[Centrifuge] Merge conflict folding ${duplicate.id} into ${survivorId}; leaving accounts separate`);
+      return;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -70,6 +79,7 @@ export async function claimInstagramUserId(account: SocialAccount, pk: string): 
     await fold(account.id, holder);
   }
   await db.update(socialAccounts).set({ instagramUserId: pk }).where(eq(socialAccounts.id, account.id));
+  await afterAccountUpdate(account, { instagramUserId: pk }, "extension");
 }
 
 /**
@@ -91,5 +101,6 @@ export async function findInstagramAccount(pk: string | null, username: string):
   const named = rows.find((r) => !pk || !r.instagramUserId || r.instagramUserId === pk);
   if (!named || !pk || named.instagramUserId) return named;
   await db.update(socialAccounts).set({ instagramUserId: pk }).where(eq(socialAccounts.id, named.id));
+  await afterAccountUpdate(named, { instagramUserId: pk }, "extension");
   return { ...named, instagramUserId: pk };
 }

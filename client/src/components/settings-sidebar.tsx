@@ -33,7 +33,9 @@ import {
   Globe,
   ScrollText,
   Cable,
+  Share2,
 } from "lucide-react";
+import { useCentrifugeStatus } from "@/lib/centrifuge";
 import {
   Sidebar,
   SidebarContent,
@@ -118,6 +120,11 @@ export const settingsMenuItems: MenuItem[] = [
     ],
   },
   {
+    title: "Centrifuge",
+    url: "/settings/centrifuge",
+    icon: Share2,
+  },
+  {
     title: "Tasks",
     url: "/settings/tasks",
     icon: ListTodo,
@@ -167,6 +174,7 @@ export const settingsMenuItems: MenuItem[] = [
 
 export function SettingsSidebar() {
   const [location] = useLocation();
+  const { data: centrifugeStatus } = useCentrifugeStatus();
 
   const isImportExportActive = location.startsWith("/settings/import-export");
   const isInstagramActive = location.startsWith("/settings/instagram");
@@ -202,6 +210,10 @@ export function SettingsSidebar() {
     }
   }
 
+  const visibleItems = settingsMenuItems.filter(
+    (item) => item.url !== "/settings/centrifuge" || centrifugeStatus?.enabled === true,
+  );
+
   return (
     <Sidebar>
       <SidebarContent>
@@ -209,7 +221,7 @@ export function SettingsSidebar() {
           <SidebarGroupLabel>Settings</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {settingsMenuItems.map((item) => {
+              {visibleItems.map((item) => {
                 if (item.subItems) {
                   const isActive = getIsActive(item);
                   return (

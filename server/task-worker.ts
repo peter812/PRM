@@ -133,6 +133,8 @@ import {
   parseOptDate,
   parseOptJson,
 } from "./xml-utils";
+import { centrifugeEnabled } from "./centrifuge/config";
+import { afterAccountUpdate, afterAccountUpdateById, readAccountRow } from "./centrifuge/writers";
 import { runFaceRecognition, rescanPhotoFaces, resyncFaceIndex, runOcr, transcribeVideo, ComputeUnreachableError, ComputeBusyError, RECOGNITION_TASK_TYPES, JOB_TASK_TYPE, getComputeLanes, COMPUTE_LANE_DEFAULTS, enqueueAutoRecognition } from "./recognition";
 
 const POLL_INTERVAL_MS = 60_000;
@@ -3258,13 +3260,18 @@ export async function executeImportXml(
         const mappedAccountId = mapSocialAccountId(socialAccountId);
         if (!socialAccountId || !existingSocialAccountUuids.has(mappedAccountId)) continue;
         if (!parseOptBool(block, "is_current", false)) continue;
-        await storage.updateSocialAccount(mappedAccountId, {
+        const restored = {
           nickname: parseOptStr(block, "nickname"),
           bio: parseOptStr(block, "bio"),
           accountUrl: parseOptStr(block, "account_url"),
           imageUrl: parseOptStr(block, "image_url"),
           externalImageUrl: parseOptStr(block, "external_image_url"),
-        });
+        };
+        const beforeRestore = centrifugeEnabled() ? await readAccountRow(mappedAccountId) : undefined;
+        await storage.updateSocialAccount(mappedAccountId, restored);
+        if (beforeRestore) {
+          await afterAccountUpdate(beforeRestore, { nickname: restored.nickname, bio: restored.bio, accountUrl: restored.accountUrl }, "xml-import");
+        }
       } catch (e) {
         console.error("Error importing legacy profile version:", e);
       }
@@ -3903,6 +3910,7 @@ async function processImportInstagram(taskId: string, payload: {
     if (existingAccount) {
       if (fullName && existingAccount.currentProfile?.nickname !== fullName) {
         await storage.updateSocialAccount(existingAccount.id, { nickname: fullName });
+        await afterAccountUpdateById(existingAccount.id, { nickname: fullName }, "xml-import", existingAccount);
         updatedCount++;
       }
 
@@ -4153,10 +4161,12 @@ async function importOneDmThread(
         internalAccountCreationType: "dm backup import",
       });
       // Non-owner participant's display name; export owner is listed last
-      await storage.updateSocialAccount(newAccount.id, {
+      const counterpartFields = {
         nickname: parsed.participants.length >= 1 ? parsed.participants[0] : null,
         accountUrl: `https://instagram.com/${parsed.username}`,
-      });
+      };
+      await storage.updateSocialAccount(newAccount.id, counterpartFields);
+      await afterAccountUpdateById(newAccount.id, counterpartFields, "xml-import", newAccount);
       counterpartId = newAccount.id;
     }
   }

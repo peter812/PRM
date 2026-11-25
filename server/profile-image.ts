@@ -10,6 +10,9 @@ import crypto from "crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import sharp from "sharp";
+import { centrifugeEnabled } from "./centrifuge/config";
+import { uploadOriginal } from "./centrifuge/media-upload";
+import { mayPushAccount } from "./centrifuge/share";
 
 /**
  * Downloading, hashing and storing an Instagram profile picture.
@@ -410,6 +413,58 @@ export interface ProfileImageOutcome {
   isHqImage: boolean;
   imageChange: ProfileImageChange;
   photoId: string;
+  /** Centrifuge (sub-plan 19): set only when the original was uploaded, so the commit can carry a media op. */
+  sha256?: string;
+  mediaKey?: string;
+  widthPx?: number;
+  heightPx?: number;
+  mime?: string;
+}
+
+/**
+ * Uploads the original bytes to Centrifuge when it is on and the account may be pushed, and
+ * records the hash on the outcome. A failed upload is logged and leaves the outcome without
+ * a hash, so no media op is queued; the next scrape tries again.
+ */
+async function attachCentrifugeOriginal(
+  socialAccountId: string,
+  fetched: FetchedProfileImage,
+  outcome: ProfileImageOutcome,
+): Promise<ProfileImageOutcome> {
+  if (!centrifugeEnabled() || !fetched.dims) return outcome;
+  try {
+    if (!(await mayPushAccount(socialAccountId))) return outcome;
+    let replaces: string | undefined;
+    if (outcome.imageChange === "improved") {
+      const [row] = await db
+        .select({ imageSha256: socialAccounts.imageSha256 })
+        .from(socialAccounts)
+        .where(eq(socialAccounts.id, socialAccountId));
+      replaces = row?.imageSha256 ?? undefined;
+    }
+    const uploaded = await uploadOriginal({
+      buffer: fetched.buffer,
+      mime: fetched.contentType,
+      width: fetched.dims.width,
+      height: fetched.dims.height,
+      quality: outcome.isHqImage ? "hq" : "lq",
+      replaces,
+    });
+    if (!uploaded) return outcome;
+    return {
+      ...outcome,
+      sha256: uploaded.sha256,
+      mediaKey: uploaded.key,
+      widthPx: fetched.dims.width,
+      heightPx: fetched.dims.height,
+      mime: fetched.contentType,
+    };
+  } catch (err) {
+    console.warn(
+      `[Centrifuge] profile image upload failed for ${socialAccountId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return outcome;
+  }
 }
 
 /**
@@ -423,6 +478,18 @@ export async function applyProfileImageVerdict(
   fetched: FetchedProfileImage,
   verdict: Extract<ProfileImageVerdict, { replace: true }>,
   /** When the bytes are already in storage (a manual upload), the row to reuse. */
+  stored?: { cdnUrl: string; photoId: string },
+  imageTaskGroupId?: string,
+): Promise<ProfileImageOutcome> {
+  const outcome = await applyVerdictLocally(socialAccountId, current, fetched, verdict, stored, imageTaskGroupId);
+  return attachCentrifugeOriginal(socialAccountId, fetched, outcome);
+}
+
+async function applyVerdictLocally(
+  socialAccountId: string,
+  current: ProfileImageUrls,
+  fetched: FetchedProfileImage,
+  verdict: Extract<ProfileImageVerdict, { replace: true }>,
   stored?: { cdnUrl: string; photoId: string },
   imageTaskGroupId?: string,
 ): Promise<ProfileImageOutcome> {

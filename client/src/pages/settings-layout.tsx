@@ -40,6 +40,7 @@ const PromptsSettingsPage = lazy(() => import("@/pages/prompts-settings"));
 const VectorSettingsPage = lazy(() => import("@/pages/vector-settings"));
 const OsintSettingsPage = lazy(() => import("@/pages/osint-settings"));
 const MapsSettingsPage = lazy(() => import("@/pages/maps-settings"));
+const CentrifugeSettingsPage = lazy(() => import("@/pages/centrifuge-settings"));
 const TaskDetailPage = lazy(() => import("@/pages/task-detail"));
 const NotFound = lazy(() => import("@/pages/not-found"));
 
@@ -70,6 +71,7 @@ export default function SettingsLayout() {
           <Route path="/intelligence/images" component={IntelligenceImagesSettingsPage} />
           <Route path="/intelligence/prompts" component={PromptsSettingsPage} />
           <Route path="/intelligence" component={IntelligenceSettingsPage} />
+          <Route path="/centrifuge" component={CentrifugeSettingsPage} />
           <Route path="/vector" component={VectorSettingsPage} />
           <Route path="/osint" component={OsintSettingsPage} />
           <Route path="/import-export/instagram-xml" component={() => <Redirect to="/import-export" />} />

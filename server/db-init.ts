@@ -128,33 +128,18 @@ async function seedInteractionTypes(): Promise<void> {
 }
 
 /**
- * Seeds the database with default social account types
+ * Seeds the database with protocol social account types, migrates legacy types, and unparks matched accounts.
  */
 async function seedSocialAccountTypes(): Promise<void> {
-  log("Seeding default social account types...");
-  
+  log("Syncing protocol social account types...");
   try {
-    const defaultTypes = [
-      { id: '00000000-0000-0000-0001-000000000001', name: 'Instagram', color: '#E4405F' },
-      { id: '00000000-0000-0000-0001-000000000002', name: 'Facebook', color: '#1877F2' },
-      { id: '00000000-0000-0000-0001-000000000003', name: 'Discord', color: '#5865F2' },
-      { id: '00000000-0000-0000-0001-000000000004', name: 'X.com', color: '#000000' },
-      { id: '00000000-0000-0000-0001-000000000005', name: 'Generic', color: '#6b7280' },
-    ];
-    
-    for (const type of defaultTypes) {
-      await pool.query(
-        `INSERT INTO social_account_types (id, name, color) 
-         VALUES ($1, $2, $3)
-         ON CONFLICT DO NOTHING`,
-        [type.id, type.name, type.color]
-      );
-    }
-    
-    log("Seeded default social account types");
+    const { seedAccountTypes, migrateAccountTypes, unparkAccounts } = await import("./centrifuge/account-types");
+    await seedAccountTypes();
+    const { remapped, parked } = await migrateAccountTypes();
+    const unparked = await unparkAccounts();
+    log(`Social account types synced (remapped=${remapped}, parked=${parked}, unparked=${unparked})`);
   } catch (error) {
-    log(`Error seeding social account types: ${error}`);
-    // Don't throw - seeding is optional
+    log(`Error syncing social account types: ${error}`);
   }
 }
 

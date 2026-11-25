@@ -4,8 +4,9 @@ FROM node:20-alpine
 # Set working directory
 WORKDIR /app
 
-# Copy package files
+# Copy package files and vendored protocol tarball
 COPY package*.json ./
+COPY vendor ./vendor
 
 # Install ALL dependencies (including devDependencies for development mode)
 RUN npm ci

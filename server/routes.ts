@@ -4,6 +4,7 @@ import { registerRoutes as registerAuthSetup } from "./routes/auth-setup";
 import { registerRoutes as registerPeopleGroups } from "./routes/people-groups";
 import { registerRoutes as registerAddresses } from "./routes/addresses";
 import { registerRoutes as registerSocialMedia } from "./routes/social-media";
+import { registerCentrifugeRoutes } from "./routes/centrifuge";
 import { registerRoutes as registerAiVector } from "./routes/ai-vector";
 import { registerRoutes as registerAiProviders } from "./routes/ai-providers";
 import { registerRoutes as registerFamily } from "./routes/family";
@@ -42,6 +43,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerPeopleGroups(app);
   registerAddresses(app);
   registerSocialMedia(app);
+  registerCentrifugeRoutes(app);
   // TPS, MCP and pending-imports use token auth (no browser session), so they MUST be registered
   // before registerMessages — that module mounts a catch-all router at
   // app.use("/api", ...) whose gate rejects any non-session request with 401

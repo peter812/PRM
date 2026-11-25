@@ -9,6 +9,8 @@ import { events } from "@shared/schema";
 import { db } from "../db";
 import { requireAuth } from "../auth";
 import { logEntry } from "../events";
+import { ackAlert } from "../centrifuge/alerts";
+import { CF_EVENT_TYPES } from "../centrifuge/cf-events";
 
 const MARKS = { seen: "seenAt", acknowledged: "acknowledgedAt" } as const;
 
@@ -50,7 +52,18 @@ export function registerRoutes(app: Express) {
         })
         .where(sql`${events.id} = ${req.params.id} AND ${events[field]} IS NULL`)
         .returning();
-      if (row) return res.json(row);
+      if (row) {
+        if (req.params.mark === "acknowledged" && row.type === CF_EVENT_TYPES.alert) {
+          const first = row.log?.[0] as { alertId?: string; data?: { alertId?: string } } | undefined;
+          const alertId = first?.alertId ?? first?.data?.alertId;
+          if (alertId) {
+            void ackAlert(alertId).catch((err) => {
+              console.error(`[Centrifuge] Failed to ack alert ${alertId}:`, err);
+            });
+          }
+        }
+        return res.json(row);
+      }
       const [existing] = await db.select().from(events).where(eq(events.id, req.params.id));
       if (!existing) return res.status(404).json({ error: "Event not found" });
       res.json(existing);

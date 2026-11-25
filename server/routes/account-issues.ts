@@ -157,6 +157,9 @@ export function registerAccountIssues(app: Express) {
       const job = await renameAndRecheck(issue, account, username);
       res.json({ username, job, merged });
     } catch (error) {
+      if (error && typeof error === "object" && "name" in error && error.name === "CentrifugeConflictError" && "head" in error) {
+        return res.status(409).json({ code: "centrifuge_conflict", head: (error as { head: unknown }).head });
+      }
       fail(res, "merge accounts", error);
     }
   });

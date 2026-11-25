@@ -26,6 +26,7 @@ import { enqueueAutoRecognition } from "../recognition";
 import { getImageDimensions } from "../profile-image";
 import { onPostAddedForSummary } from "../summary-queue";
 import { findInstagramAccount, instagramPkOf } from "../instagram-identity";
+import { afterSentNotesChange } from "../centrifuge/writers";
 
 const INSTAGRAM_TYPE_ID = "00000000-0000-0000-0001-000000000001";
 // A story video (≤ 60 s) is usually 3–15 MB; the scraper skips anything over its own cap (50 MB by default).
@@ -504,6 +505,7 @@ export function registerStories(app: Express) {
         else if (notes[i].seenAt.includes(seenAt)) return "seen_again"; // a retried delivery
         else notes[i] = { ...notes[i], seenAt: [...notes[i].seenAt, seenAt].sort() };
         await tx.update(socialAccounts).set({ sentNotes: notes }).where(eq(socialAccounts.id, account.id));
+        await afterSentNotesChange(tx, account.id, account.sentNotes, notes, "prm-stories");
         return created ? "created_account" : i < 0 ? "stored" : "seen_again";
       });
       res.json({ outcome });

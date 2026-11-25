@@ -233,31 +233,13 @@ export function registerSetupServicesRoutes(app: Express) {
         }
       }
 
-      // 3. Social Account Types
-      const defaultSocials = [
-        { name: "Instagram", color: "#e1306c" },
-        { name: "LinkedIn", color: "#0a66c2" },
-        { name: "X / Twitter", color: "#1da1f2" },
-        { name: "GitHub", color: "#24292e" },
-        { name: "Facebook", color: "#1877f2" },
-        { name: "Bluesky", color: "#0284c7" },
-      ];
-
-      const existingSocialNames = new Set(existingSocialTypes.map((s) => s.name.toLowerCase()));
-      for (const item of defaultSocials) {
-        if (!existingSocialNames.has(item.name.toLowerCase())) {
-          await storage.createSocialAccountType(item);
-          created.socialAccounts++;
-        }
-      }
-
       res.json({
         success: true,
         created,
         totals: {
           relationships: existingRelTypes.length + created.relationships,
           interactions: existingIntTypes.length + created.interactions,
-          socialAccounts: existingSocialTypes.length + created.socialAccounts,
+          socialAccounts: existingSocialTypes.length,
         },
       });
     } catch (error: any) {

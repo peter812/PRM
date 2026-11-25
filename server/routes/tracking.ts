@@ -53,6 +53,7 @@ import { enqueueAutoRecognition } from "../recognition";
 import { raiseIssue, resolveIssues } from "../account-issues";
 import { claimInstagramUserId, instagramPkOf } from "../instagram-identity";
 import { recordPostsDeletedEvents } from "../events";
+import { afterAccountUpdateById } from "../centrifuge/writers";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
@@ -330,6 +331,12 @@ export async function applyInfo(account: SocialAccount, meta: z.infer<typeof inf
       isPrivate: meta.isPrivate ?? account.isPrivate,
     })
     .where(eq(socialAccounts.id, account.id));
+  await afterAccountUpdateById(
+    account.id,
+    { reportedPostsCount: meta.reportedPostsCount ?? account.reportedPostsCount, isPrivate: meta.isPrivate ?? account.isPrivate },
+    "prm-stories",
+    account,
+  );
   if (meta.isPrivate === false) await resolveIssues(account.id, ["private"], "became_public");
   return { imageReplaced: Boolean(image), imageChange: image?.imageChange ?? null };
 }
@@ -889,6 +896,7 @@ export async function ingestScan(jobId: string): Promise<void> {
     const issueJob = { id: job.id, kind: "scan" as TrackingKind };
     if (reasons.has("private")) {
       await db.update(socialAccounts).set({ isPrivate: true }).where(eq(socialAccounts.id, account.id));
+      await afterAccountUpdateById(account.id, { isPrivate: true }, "prm-stories", account);
       await raiseIssue(account.id, "private", issueJob);
     }
     if (reasons.has("not_found")) await raiseIssue(account.id, "not_found", issueJob);
@@ -1159,7 +1167,10 @@ export function registerTracking(app: Express) {
       const result: Record<string, unknown> = { ...(r.result ?? {}) };
 
       const reason = typeof result.reason === "string" ? result.reason : null;
-      if (reason === "private") await db.update(socialAccounts).set({ isPrivate: true }).where(eq(socialAccounts.id, account.id));
+      if (reason === "private") {
+        await db.update(socialAccounts).set({ isPrivate: true }).where(eq(socialAccounts.id, account.id));
+        await afterAccountUpdateById(account.id, { isPrivate: true }, "prm-stories", account);
+      }
 
       if (r.status === "completed" && job.kind === "posts") Object.assign(result, await applyPostsSection(job, account, r));
       if (job.kind === "tagged") Object.assign(result, await applyTaggedSection(account, r));

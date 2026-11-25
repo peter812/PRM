@@ -1,4 +1,6 @@
 // Storage layer for People Management CRM using external PostgreSQL database
+import { visibleAccount } from "./centrifuge/visible";
+import { onLocalAccountsDeleted } from "./centrifuge/blocklist";
 import {
   people,
   notes,
@@ -160,13 +162,14 @@ import type { ConnectionPair } from "./connection-strength";
 import { computeFamilyLabels, FAMILY_LABEL_DEPTH } from "./family-relations-helper";
 import { db, pool } from "./db";
 import { legacyHqImageUrls } from "./db-init";
-import { eq, ne, or, and, ilike, sql, inArray, notInArray, arrayContains, asc, desc, lt, isNotNull, gte, isNull, getTableColumns } from "drizzle-orm";
+import { eq, ne, or, and, ilike, sql, inArray, notInArray, arrayContains, asc, desc, lt, isNotNull, gte, isNull, getTableColumns, type SQL } from "drizzle-orm";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
 import { deleteImageFromPrmS3, isPrmS3ImageUrl, deletePrmS3ObjectKey, normalizePrmS3Key } from "./prm-s3";
 import { syncEntityInBackground, deleteEntityVector, removeAccountPostVectorsInBackground } from "./vector-universal";
 import { scheduleRechunk, removeConversationVectorsInBackground } from "./message-chunks";
 import { sseManager } from "./middleware/sse";
+import { afterAccountInsert } from "./centrifuge/writers";
 
 const ME_PERSON_ID_KEY = "me_person_id";
 
@@ -3093,7 +3096,8 @@ export class DatabaseStorage implements IStorage {
           typeId: socialAccounts.typeId,
           ownerUuid: socialAccounts.ownerUuid,
         })
-        .from(socialAccounts),
+        .from(socialAccounts)
+        .where(visibleAccount),
       db
         .select({
           id: socialAccountTypes.id,
@@ -3469,7 +3473,7 @@ export class DatabaseStorage implements IStorage {
 
   // Social account operations
   async getAllSocialAccounts(searchQuery?: string, typeId?: string): Promise<SocialAccountWithCurrentProfile[]> {
-    const conditions = [];
+    const conditions: (SQL | undefined)[] = [visibleAccount];
     
     if (searchQuery) {
       const query = `%${searchQuery}%`;
@@ -3527,7 +3531,7 @@ export class DatabaseStorage implements IStorage {
     sortBy?: string;
   }): Promise<SocialAccountWithCurrentProfile[]> {
     const { offset, limit, searchQuery, typeId, followsAccountIds, interestLevel, starredOnly, sortBy } = options;
-    const conditions = [];
+    const conditions: (SQL | undefined)[] = [visibleAccount];
 
     if (starredOnly) {
       conditions.push(eq(socialAccounts.isStarred, true));
@@ -3615,7 +3619,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getSocialAccountsCount(searchQuery?: string, typeId?: string): Promise<number> {
-    const conditions = [];
+    const conditions: (SQL | undefined)[] = [visibleAccount];
     if (searchQuery && searchQuery.trim() !== "") {
       const searchPattern = `%${searchQuery.trim()}%`;
       conditions.push(
@@ -3722,6 +3726,7 @@ export class DatabaseStorage implements IStorage {
       internalAccountCreationDate: new Date(),
       internalAccountCreationType: insertAccount.internalAccountCreationType || "User",
     }).returning();
+    await afterAccountInsert(account, "manual");
 
     return this.buildSocialAccountWithProfile(account, null);
   }
@@ -3764,6 +3769,18 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteSocialAccount(id: string): Promise<void> {
+    const [row] = await db
+      .select({
+        id: socialAccounts.id,
+        centrifugeId: socialAccounts.centrifugeId,
+        typeId: socialAccounts.typeId,
+        instagramUserId: socialAccounts.instagramUserId,
+        username: socialAccounts.username,
+      })
+      .from(socialAccounts)
+      .where(eq(socialAccounts.id, id))
+      .limit(1);
+
     // Remove this social account ID from all people's socialAccountUuids arrays in a single SQL query
     await db.execute(sql`
       UPDATE people
@@ -3772,6 +3789,9 @@ export class DatabaseStorage implements IStorage {
     `);
     
     await db.delete(socialAccounts).where(eq(socialAccounts.id, id));
+    if (row) {
+      await onLocalAccountsDeleted([row]);
+    }
     meSocialAccountIdsCache.clear();
     syncEntityInBackground("social_account", id);
     removeAccountPostVectorsInBackground(id);
@@ -3904,6 +3924,7 @@ export class DatabaseStorage implements IStorage {
 
     // 9. Delete social accounts (cascades to posts, post comments, history, follows, etc.)
     await db.delete(socialAccounts);
+    await onLocalAccountsDeleted(allAccounts);
 
     return {
       deleted: count,
@@ -4018,6 +4039,7 @@ export class DatabaseStorage implements IStorage {
     const fuzzyQuery = `%${username}%`;
 
     const conditions = [
+      visibleAccount,
       ilike(socialAccounts.username, fuzzyQuery),
     ];
 
@@ -4481,6 +4503,13 @@ export class DatabaseStorage implements IStorage {
         previousLocation: socialAccountHistory.previousLocation,
         previousImageUrl: socialAccountHistory.previousImageUrl,
         imageChange: socialAccountHistory.imageChange,
+        commitHash: socialAccountHistory.commitHash,
+        authorInstance: socialAccountHistory.authorInstance,
+        authorNickname: socialAccountHistory.authorNickname,
+        origin: socialAccountHistory.origin,
+        isAnalysis: socialAccountHistory.isAnalysis,
+        analysisKind: socialAccountHistory.analysisKind,
+        analysisModel: socialAccountHistory.analysisModel,
       })
       .from(socialAccountHistory)
       .where(whereClause)
@@ -4750,6 +4779,7 @@ export class DatabaseStorage implements IStorage {
       internalAccountCreationDate: account.internalAccountCreationDate || new Date(),
       internalAccountCreationType: account.internalAccountCreationType || "User",
     }).returning();
+    await afterAccountInsert(newAccount, "manual");
 
     return this.buildSocialAccountWithProfile(newAccount, null);
   }
@@ -4939,11 +4969,14 @@ export class DatabaseStorage implements IStorage {
             account: socialAccounts,
           })
           .from(socialAccounts)
-          .where(isHandleQuery ? ilike(socialAccounts.username, searchPattern) : or(
-            ilike(socialAccounts.username, searchPattern),
-            ilike(socialAccounts.nickname, searchPattern),
-            ilike(socialAccounts.bio, searchPattern),
-            ilike(socialAccounts.accountUrl, searchPattern)
+          .where(and(
+            visibleAccount,
+            isHandleQuery ? ilike(socialAccounts.username, searchPattern) : or(
+              ilike(socialAccounts.username, searchPattern),
+              ilike(socialAccounts.nickname, searchPattern),
+              ilike(socialAccounts.bio, searchPattern),
+              ilike(socialAccounts.accountUrl, searchPattern)
+            )
           ))
           .orderBy(
             // Accounts linked to a person or tracked come first, then prefix matches.

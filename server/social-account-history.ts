@@ -9,6 +9,13 @@ import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import crypto from "crypto";
 import { applyBigAccountRule, applyMeRule } from "./tracking";
 import type { ProfileImageOutcome } from "./profile-image";
+import type { SocialAccount } from "@shared/schema";
+import type { Op } from "@centrifuge/protocol";
+import { centrifugeEnabled } from "./centrifuge/config";
+import type { DbExec } from "./centrifuge/db-exec";
+import { enqueueAccountChanges, enqueueFollowBatch } from "./centrifuge/account-commits";
+import { imageMediaOp } from "./centrifuge/commit-builder";
+import { isBannedImport } from "./centrifuge/bans-guard";
 
 /**
  * Which directions a scrape actually captured.
@@ -20,7 +27,65 @@ import type { ProfileImageOutcome } from "./profile-image";
  */
 export type CaptureScope = "both" | "followers" | "following" | "profile" | "posts" | "none";
 
-export type ChangeSource = "extension" | "xml-import" | "csv-import" | "manual" | "prm-stories" | "image-pipeline";
+export type ChangeSource =
+  | "extension"
+  | "xml-import"
+  | "csv-import"
+  | "manual"
+  | "prm-stories"
+  | "image-pipeline"
+  | "centrifuge";
+
+/**
+ * Centrifuge options every choke-point function takes (sub-plan 19).
+ * - `origin: "remote"`: the change came from Centrifuge (pull worker); journal it, never push it back.
+ * - `tx`: run inside the caller's transaction instead of opening one.
+ * - `skipCommit`: the change was already pushed (an edit via pushEditNow); journal it only.
+ */
+export interface ChokeOptions {
+  origin?: "local" | "remote";
+  tx?: DbExec;
+  skipCommit?: boolean;
+}
+
+function buildsCommit(o: ChokeOptions): boolean {
+  return centrifugeEnabled() && (o.origin ?? "local") === "local" && !o.skipCommit;
+}
+
+/** PRM change sources mapped onto the protocol's known sources. */
+function commitSource(source: ChangeSource): string {
+  switch (source) {
+    case "csv-import":
+      return "xml-import";
+    case "image-pipeline":
+      return "prm-compute";
+    default:
+      return source;
+  }
+}
+
+/** Runs `fn` in the caller's transaction, or in a new one. */
+function inTx<T>(tx: DbExec | undefined, fn: (t: DbExec) => Promise<T>): Promise<T> {
+  return tx ? fn(tx) : db.transaction((t) => fn(t));
+}
+
+/** The media op for a picture whose original was uploaded to Centrifuge; null when it wasn't. */
+export function imageOpFor(image: ProfileImageOutcome | null | undefined, previousSha: string | null | undefined): Op | null {
+  if (!image?.sha256 || !image.mediaKey || !image.mime || !image.widthPx || !image.heightPx) return null;
+  return imageMediaOp({
+    sha256: image.sha256,
+    key: image.mediaKey,
+    mime: image.mime,
+    width: image.widthPx,
+    height: image.heightPx,
+    quality: image.isHqImage ? "hq" : "lq",
+    replaces: image.imageChange === "improved" && previousSha && previousSha !== image.sha256 ? previousSha : undefined,
+  });
+}
+
+function imageShaColumns(image: ProfileImageOutcome | null | undefined) {
+  return image?.sha256 ? { imageSha256: image.sha256, imageQuality: image.isHqImage ? "hq" : "lq" } : {};
+}
 
 export interface IngestSnapshot {
   socialAccountId: string;
@@ -64,14 +129,16 @@ export async function recordProfileImageChange(
   socialAccountId: string,
   image: ProfileImageOutcome,
   source: ChangeSource = "image-pipeline",
+  opts: ChokeOptions = {},
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  await inTx(opts.tx, async (tx) => {
     const [account] = await tx
       .select({
         followers: socialAccounts.followersCount,
         following: socialAccounts.followingCount,
         imageUrl: socialAccounts.imageUrl,
         isHqImage: socialAccounts.isHqImage,
+        imageSha256: socialAccounts.imageSha256,
       })
       .from(socialAccounts)
       .where(eq(socialAccounts.id, socialAccountId));
@@ -80,21 +147,41 @@ export async function recordProfileImageChange(
 
     await tx
       .update(socialAccounts)
-      .set({ imageUrl: image.imageUrl, isHqImage: image.isHqImage })
+      .set({ imageUrl: image.imageUrl, isHqImage: image.isHqImage, ...imageShaColumns(image) })
       .where(eq(socialAccounts.id, socialAccountId));
 
-    await tx.insert(socialAccountHistory).values({
-      socialAccountId,
-      batchId: crypto.randomUUID(),
-      entryKind: "direct",
-      changeSource: source,
-      captureScope: "profile",
-      followersAfter: account.followers,
-      followingAfter: account.following,
-      profileFieldsChanged: ["image"],
-      previousImageUrl: account.imageUrl,
-      imageChange: image.imageChange,
-    });
+    const batchId = crypto.randomUUID();
+    const [entry] = await tx
+      .insert(socialAccountHistory)
+      .values({
+        socialAccountId,
+        batchId,
+        entryKind: "direct",
+        changeSource: source,
+        captureScope: "profile",
+        followersAfter: account.followers,
+        followingAfter: account.following,
+        profileFieldsChanged: ["image"],
+        previousImageUrl: account.imageUrl,
+        imageChange: image.imageChange,
+        origin: opts.origin ?? "local",
+      })
+      .returning({ id: socialAccountHistory.id });
+
+    // Skipped when the outcome has no sha256: the original wasn't uploaded, so there is nothing to point at.
+    const op = buildsCommit(opts) ? imageOpFor(image, account.imageSha256) : null;
+    if (op) {
+      await enqueueAccountChanges(tx, {
+        localId: socialAccountId,
+        before: {},
+        after: {},
+        extraOps: [op],
+        source: commitSource(source),
+        observedAt: new Date(),
+        batchId,
+        historyId: entry.id,
+      });
+    }
   });
 }
 
@@ -108,19 +195,23 @@ export async function recordPostsCapture(
   socialAccountId: string,
   posts: { added: string[]; deleted: string[] },
   source: ChangeSource,
+  opts: Pick<ChokeOptions, "origin" | "tx"> = {},
 ): Promise<void> {
-  const [account] = await db
+  // Posts commits are sub-plan 22; this only journals.
+  const exec = opts.tx ?? db;
+  const [account] = await exec
     .select({ followers: socialAccounts.followersCount, following: socialAccounts.followingCount })
     .from(socialAccounts)
     .where(eq(socialAccounts.id, socialAccountId));
   if (!account) return;
 
-  await db.insert(socialAccountHistory).values({
+  await exec.insert(socialAccountHistory).values({
     socialAccountId,
     batchId: crypto.randomUUID(),
     entryKind: "direct",
     changeSource: source,
     captureScope: "posts",
+    origin: opts.origin ?? "local",
     followersAfter: account.followers,
     followingAfter: account.following,
     postsAdded: posts.added.length,
@@ -170,12 +261,28 @@ const TRACKED_FIELDS = [
  * single-writer rule is what makes the deletion above safe: there is no path that
  * removes an edge without recording it.
  */
-export async function applySnapshot(snap: IngestSnapshot): Promise<SocialAccountHistory> {
+export async function applySnapshot(snap: IngestSnapshot & ChokeOptions): Promise<SocialAccountHistory> {
   const batchId = crypto.randomUUID();
-  // Every account an added edge touched; the "me" rule grades them once the edges are committed.
-  let touched: string[] = [];
 
-  const written = await db.transaction(async (tx) => {
+  // Banned imports (sub-plan 24 fills isBannedImport). This is the one place the check goes,
+  // so every importer is covered.
+  {
+    const [acct] = await (snap.tx ?? db)
+      .select({ typeId: socialAccounts.typeId, instagramUserId: socialAccounts.instagramUserId, username: socialAccounts.username })
+      .from(socialAccounts)
+      .where(eq(socialAccounts.id, snap.socialAccountId))
+      .limit(1);
+    if (acct) {
+      const verdict = await isBannedImport({
+        typeId: acct.typeId,
+        platformUserId: acct.instagramUserId ?? null,
+        username: ((snap as any).username ?? acct.username) || null,
+      });
+      if (verdict.banned) return unchangedEntry(snap, batchId);
+    }
+  }
+
+  const written = await inTx(snap.tx, async (tx) => {
     // A stuck ingest holds row locks on every account it touches, and the pool has no
     // statement timeout of its own. Bound it here rather than discovering the ceiling
     // in production.
@@ -328,7 +435,7 @@ export async function applySnapshot(snap: IngestSnapshot): Promise<SocialAccount
         ...(p.bio !== undefined ? { bio: p.bio } : {}),
         ...(p.location !== undefined ? { location: p.location } : {}),
         ...(p.accountUrl !== undefined ? { accountUrl: p.accountUrl } : {}),
-        ...(p.image ? { imageUrl: p.image.imageUrl, isHqImage: p.image.isHqImage } : {}),
+        ...(p.image ? { imageUrl: p.image.imageUrl, isHqImage: p.image.isHqImage, ...imageShaColumns(p.image) } : {}),
         ...(p.externalImageUrl !== undefined ? { externalImageUrl: p.externalImageUrl } : {}),
         ...(p.joinedAt !== undefined ? { joinedAt: p.joinedAt } : {}),
         ...(p.reportedFollowersCount !== undefined
@@ -363,6 +470,7 @@ export async function applySnapshot(snap: IngestSnapshot): Promise<SocialAccount
         followingLost: following.lost.length,
         reportedFollowersAfter: p.reportedFollowersCount ?? before.reportedFollowersCount,
         reportedFollowingAfter: p.reportedFollowingCount ?? before.reportedFollowingCount,
+        origin: snap.origin ?? "local",
         profileFieldsChanged,
         ...previousValues,
         delta: {
@@ -449,13 +557,88 @@ export async function applySnapshot(snap: IngestSnapshot): Promise<SocialAccount
       }
     }
 
-    touched = [snap.socialAccountId, ...followers.added, ...following.added];
+    // -- Centrifuge commits (sub-plan 19) --
+    // One account commit for the profile and counts, then one follow batch. The batch only
+    // names directions this scope captured, because diffDirection skipped the others.
+    if (buildsCommit(snap)) {
+      const observedAt = new Date();
+      const source = commitSource(snap.source);
+      const snapUsername = (snap as any).username ?? (p as any).username;
+      const after: Partial<SocialAccount> = {
+        ...(snapUsername !== undefined ? { username: snapUsername } : {}),
+        ...(p.nickname !== undefined ? { nickname: p.nickname } : {}),
+        ...(p.bio !== undefined ? { bio: p.bio } : {}),
+        ...(p.location !== undefined ? { location: p.location } : {}),
+        ...(p.accountUrl !== undefined ? { accountUrl: p.accountUrl } : {}),
+        ...(p.joinedAt !== undefined ? { joinedAt: p.joinedAt } : {}),
+        ...(p.reportedFollowersCount !== undefined ? { reportedFollowersCount: p.reportedFollowersCount } : {}),
+        ...(p.reportedFollowingCount !== undefined ? { reportedFollowingCount: p.reportedFollowingCount } : {}),
+        followersCount: followersAfter,
+        followingCount: followingAfter,
+        isSimple: false,
+      };
+      const imageOp = imageOpFor(p.image, before.imageSha256);
+      await enqueueAccountChanges(tx, {
+        localId: snap.socialAccountId,
+        before,
+        after,
+        extraOps: imageOp ? [imageOp] : [],
+        source,
+        observedAt,
+        batchId,
+        historyId: entry.id,
+      });
+      await enqueueFollowBatch(tx, {
+        localId: snap.socialAccountId,
+        followerIdsAdded: followers.added,
+        followerIdsRemoved: followers.lost,
+        followingIdsAdded: following.added,
+        followingIdsRemoved: following.lost,
+        source,
+        observedAt,
+        batchId,
+      });
+    }
+
     return entry;
   });
 
-  await applyMeRule(touched);
-  if (snap.profile?.reportedFollowersCount != null) await applyBigAccountRule([snap.socialAccountId]);
+  // A caller that passed its own transaction has not committed yet. These rules read and write
+  // the same rows on another connection, so that caller runs applySnapshotRules after its commit.
+  if (!snap.tx) await applySnapshotRules(snap, written);
   return written;
+}
+
+/** The "me" and big-account rules applySnapshot runs once its edges are committed. */
+export async function applySnapshotRules(
+  snap: Pick<IngestSnapshot, "socialAccountId" | "profile">,
+  entry: SocialAccountHistory,
+): Promise<void> {
+  const delta = (entry.delta ?? {}) as { followersAdded?: string[]; followingAdded?: string[] };
+  await applyMeRule([snap.socialAccountId, ...(delta.followersAdded ?? []), ...(delta.followingAdded ?? [])]);
+  if (snap.profile?.reportedFollowersCount != null) await applyBigAccountRule([snap.socialAccountId]);
+}
+
+/**
+ * What applySnapshot returns for a banned import: an unsaved entry that says nothing changed.
+ * DECISION: callers read the counts and delta off the result, so a zero entry keeps them working
+ * without a history row being written.
+ */
+function unchangedEntry(snap: IngestSnapshot, batchId: string): SocialAccountHistory {
+  return {
+    id: "",
+    socialAccountId: snap.socialAccountId,
+    batchId,
+    entryKind: "direct",
+    changeSource: snap.source,
+    captureScope: "none",
+    followersAdded: 0,
+    followersLost: 0,
+    followingAdded: 0,
+    followingLost: 0,
+    profileFieldsChanged: [],
+    delta: { followersAdded: [], followersLost: [], followingAdded: [], followingLost: [] },
+  } as unknown as SocialAccountHistory;
 }
 
 /**
@@ -482,7 +665,27 @@ export async function recordAccountProfileChanges(
     followingCount?: number | null;
   },
   source: ChangeSource = "manual",
+  opts: ChokeOptions = {},
 ): Promise<void> {
+  const exec = opts.tx ?? db;
+  const [acct] = await exec
+    .select({
+      typeId: socialAccounts.typeId,
+      instagramUserId: socialAccounts.instagramUserId,
+      imageSha256: socialAccounts.imageSha256,
+    })
+    .from(socialAccounts)
+    .where(eq(socialAccounts.id, socialAccountId))
+    .limit(1);
+  if (acct) {
+    const verdict = await isBannedImport({
+      typeId: acct.typeId,
+      platformUserId: acct.instagramUserId ?? null,
+      username: (changes.username ?? existing.username) || null,
+    });
+    if (verdict.banned) return;
+  }
+
   const profileFieldsChanged: string[] = [];
   const previousValues: Record<string, string | null> = {};
 
@@ -514,15 +717,49 @@ export async function recordAccountProfileChanges(
 
   if (profileFieldsChanged.length === 0) return;
 
-  await db.insert(socialAccountHistory).values({
-    socialAccountId,
-    batchId: crypto.randomUUID(),
-    entryKind: "direct",
-    changeSource: source,
-    captureScope: "profile",
-    followersAfter: existing.followersCount ?? 0,
-    followingAfter: existing.followingCount ?? 0,
-    profileFieldsChanged,
-    ...previousValues,
-  });
+  const pushes = buildsCommit(opts);
+  const write = async (tx: DbExec) => {
+    const batchId = crypto.randomUUID();
+    const [entry] = await tx
+      .insert(socialAccountHistory)
+      .values({
+        socialAccountId,
+        batchId,
+        entryKind: "direct",
+        changeSource: source,
+        captureScope: "profile",
+        followersAfter: existing.followersCount ?? 0,
+        followingAfter: existing.followingCount ?? 0,
+        origin: opts.origin ?? "local",
+        profileFieldsChanged,
+        ...previousValues,
+      })
+      .returning({ id: socialAccountHistory.id });
+
+    if (changes.image?.sha256) {
+      await tx.update(socialAccounts).set(imageShaColumns(changes.image)).where(eq(socialAccounts.id, socialAccountId));
+    }
+    if (!pushes) return;
+
+    // Callers pass the fields they wrote (some pass more than the typed four, such as
+    // accountUrl or isSimple); accountSetDraft only reads the shared ones.
+    const { image, ...fields } = changes as typeof changes & Record<string, unknown>;
+    const imageOp = imageOpFor(image, acct?.imageSha256);
+    await enqueueAccountChanges(tx, {
+      localId: socialAccountId,
+      before: existing as Partial<SocialAccount>,
+      after: fields as Partial<SocialAccount>,
+      extraOps: imageOp ? [imageOp] : [],
+      source: commitSource(source),
+      observedAt: new Date(),
+      batchId,
+      historyId: entry.id,
+    });
+  };
+
+  // With Centrifuge off this stays the single insert it always was. With it on, the journal row
+  // and its outbox row commit together.
+  if (opts.tx) await write(opts.tx);
+  else if (pushes) await db.transaction((tx) => write(tx));
+  else await write(db);
 }
