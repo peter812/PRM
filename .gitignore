@@ -14,3 +14,4 @@ vite.config.ts.*
 .agents/rules/graphify.md
 .agents/workflows/graphify.md
 /.prm-dev/
+/prm-db-data/

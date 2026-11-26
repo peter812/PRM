@@ -13,6 +13,9 @@
 #   Stop:     docker compose -f docker-compose.prod.yml down
 #   Logs:     docker compose -f docker-compose.prod.yml logs -f
 #
+# Database files live in ./prm-db-data (git-ignored). To back up or
+# move the DB, stop the stack ("down"), then copy that folder.
+#
 # The database port is not published; the app reaches it over the
 # compose network. Session cookies are Secure in production, so put
 # the app behind HTTPS (plain http works only on localhost).
@@ -28,7 +31,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-people}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - ./prm-db-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -82,7 +85,6 @@ services:
         ipv4_address: 10.5.0.13
 
 volumes:
-  postgres_data:
   whisper_models:
   app_backups:
   app_exports:
