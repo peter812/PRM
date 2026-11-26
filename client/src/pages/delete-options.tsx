@@ -12,102 +12,177 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { AlertCircle, Trash2, Users, Network, ScanFace, MessageSquare } from "lucide-react";
-import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, Trash2, Users, Network, ScanFace, MessageSquare, type LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
+import { apiJson } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 
-export default function DeleteOptionsPage() {
-  const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
-  const [confirmSliderValue, setConfirmSliderValue] = useState([0]);
-  const [includeExamples, setIncludeExamples] = useState(false);
+interface ConfirmParams {
+  extraSwitch: boolean;
+  channel: string;
+}
 
-  const [isDeleteSocialsDialogOpen, setIsDeleteSocialsDialogOpen] = useState(false);
-  const [confirmDeleteSocials, setConfirmDeleteSocials] = useState(false);
-  const [deleteSocialMedia, setDeleteSocialMedia] = useState(true);
+interface MaintenanceActionDescriptor {
+  id: string;
+  title: string;
+  description: string;
+  buttonLabel: string;
+  icon: LucideIcon;
+  testId: string;
+  errorTitle: string;
+  errorFallback: string;
+  execute: () => Promise<any>;
+  formatSuccessToast: (data: any) => { title: string; description: string };
+  invalidate: (qc: QueryClient) => void;
+}
 
-  const [isDeleteFamilyDialogOpen, setIsDeleteFamilyDialogOpen] = useState(false);
-  const [confirmDeleteFamily, setConfirmDeleteFamily] = useState(false);
+interface DestructiveActionDescriptor {
+  id: string;
+  rowTitle: string;
+  rowDescription: string;
+  triggerLabel: string;
+  triggerIcon: LucideIcon;
+  triggerTestId: string;
+  dialogTitle: string;
+  dialogIcon?: LucideIcon;
+  dialogDescription: string;
+  warnings: string[];
+  confirmGate: "switch" | "slider";
+  confirmSwitchId?: string;
+  confirmSwitchTestId?: string;
+  confirmButtonLabel: string;
+  pendingButtonLabel: string;
+  confirmButtonTestId: string;
+  cancelButtonTestId?: string;
+  extraSwitch?: {
+    id: string;
+    label: string;
+    description: string;
+    defaultValue: boolean;
+    testId: string;
+    boldLabel?: boolean;
+    mutedBox?: boolean;
+  };
+  hasChannelSelect?: boolean;
+  errorTitle: string;
+  errorFallback: string;
+  execute: (params: ConfirmParams) => Promise<any>;
+  formatSuccessToast: (data: any) => { title: string; description: string };
+  invalidate: (qc: QueryClient) => void;
+  onAfterSuccess?: (navigate: (to: string) => void) => void;
+}
 
-  const [isResetImagesDialogOpen, setIsResetImagesDialogOpen] = useState(false);
-  const [confirmResetImages, setConfirmResetImages] = useState(false);
+const CHANNEL_OPTIONS = [
+  { value: "all", label: "All message types" },
+  { value: "instagram", label: "Instagram" },
+  { value: "phone", label: "Phone (SMS)" },
+  { value: "email", label: "Email" },
+  { value: "discord", label: "Discord" },
+  { value: "x", label: "X (Twitter)" },
+  { value: "facebook", label: "Facebook" },
+  { value: "generic", label: "Generic" },
+];
 
-  const [isDeleteChatsDialogOpen, setIsDeleteChatsDialogOpen] = useState(false);
-  const [confirmDeleteChats, setConfirmDeleteChats] = useState(false);
-  const [isDeleteReferencesDialogOpen, setIsDeleteReferencesDialogOpen] = useState(false);
-  const [confirmDeleteReferences, setConfirmDeleteReferences] = useState(false);
-
-  const [isDeleteMessagesDialogOpen, setIsDeleteMessagesDialogOpen] = useState(false);
-  const [confirmDeleteMessages, setConfirmDeleteMessages] = useState(false);
-  const [deleteMessagesChannel, setDeleteMessagesChannel] = useState("all");
-
-  const [isDeleteRecentPeopleDialogOpen, setIsDeleteRecentPeopleDialogOpen] = useState(false);
-  const [confirmDeleteRecentPeople, setConfirmDeleteRecentPeople] = useState(false);
-
-  const { toast } = useToast();
-  const queryClient = useQueryClient();
-  const [, navigate] = useLocation();
-
-  const resetDatabaseMutation = useMutation({
-    mutationFn: async ({ includeExamples }: { includeExamples: boolean }) => {
-      const response = await fetch("/api/reset-database", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ includeExamples }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to reset database");
-      }
-
-      return response.json();
+const MAINTENANCE_ACTIONS: MaintenanceActionDescriptor[] = [
+  {
+    id: "remove-duplicate-social-accounts",
+    title: "Remove Duplicate Social Accounts",
+    description: "Merges duplicate accounts sharing the same platform and username.",
+    buttonLabel: "Remove Duplicates",
+    icon: Trash2,
+    testId: "button-remove-duplicate-social-accounts",
+    errorTitle: "Cleanup Failed",
+    errorFallback: "Failed to remove duplicate social accounts",
+    execute: () => apiJson("POST", "/api/social-accounts/remove-duplicates"),
+    formatSuccessToast: (data) => ({
+      title: "Duplicate accounts cleaned",
+      description: `Successfully removed ${data.deleted} duplicate social accounts.`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/social-accounts"] });
     },
-    onSuccess: () => {
-      toast({
-        title: "Database Reset Complete",
-        description: "Your database has been reset successfully. You can now create a new account.",
-      });
-
-      setIsResetDialogOpen(false);
-      setConfirmSliderValue([0]);
-      setIncludeExamples(false);
-
-      queryClient.invalidateQueries();
-
-      setTimeout(() => {
-        navigate("/welcome");
-      }, 500);
+  },
+  {
+    id: "remove-duplicate-types",
+    title: "Remove Duplicate Types",
+    description: "Merges duplicate relationship and interaction types by name.",
+    buttonLabel: "Remove Duplicates",
+    icon: Trash2,
+    testId: "button-remove-duplicate-types",
+    errorTitle: "Cleanup Failed",
+    errorFallback: "Failed to remove duplicate types",
+    execute: () => apiJson("POST", "/api/maintenance/remove-duplicate-types"),
+    formatSuccessToast: (data) => ({
+      title: "Duplicate types cleaned",
+      description: `Removed ${data.deletedRelationshipTypes} relationship type(s) and ${data.deletedInteractionTypes} interaction type(s).`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/relationship-types"] });
+      qc.invalidateQueries({ queryKey: ["/api/interaction-types"] });
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Reset Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+  },
+  {
+    id: "correct-phone-schema",
+    title: "Correct Phone Number Schema",
+    description: "Normalizes phone numbers to standard format.",
+    buttonLabel: "Correct Schema",
+    icon: Users,
+    testId: "button-correct-phone-number-schema",
+    errorTitle: "Correction Failed",
+    errorFallback: "Failed to correct phone number schema",
+    execute: () => apiJson("POST", "/api/maintenance/correct-phone-schema"),
+    formatSuccessToast: (data) => ({
+      title: "Phone numbers corrected",
+      description: `Successfully corrected ${data.corrected} phone number(s).`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/people"] });
+      qc.invalidateQueries({ queryKey: ["/api/people/paginated"] });
+      qc.invalidateQueries({ queryKey: ["/api/me"] });
     },
-  });
+  },
+];
 
-  const deleteAllSocialAccountsMutation = useMutation({
-    mutationFn: async ({ deleteMedia }: { deleteMedia: boolean }) => {
+const DESTRUCTIVE_ACTIONS: DestructiveActionDescriptor[] = [
+  {
+    id: "delete-social-accounts",
+    rowTitle: "Remove All Social Accounts",
+    rowDescription: "Deletes all social profiles, posts, and relations.",
+    triggerLabel: "Remove Social Accounts...",
+    triggerIcon: Trash2,
+    triggerTestId: "button-delete-all-social-accounts-trigger",
+    dialogTitle: "Confirm Social Accounts Deletion",
+    dialogDescription: "This will permanently delete all social accounts from the database.",
+    warnings: [
+      "All social accounts will be permanently deleted",
+      "Follower and following relationships will be lost",
+      "Links to people will be removed",
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-delete-socials",
+    confirmSwitchTestId: "switch-confirm-1",
+    confirmButtonLabel: "Delete All Social Accounts",
+    pendingButtonLabel: "Deleting...",
+    confirmButtonTestId: "button-delete-all-social-accounts",
+    extraSwitch: {
+      id: "delete-social-media",
+      label: "Delete associated media from storage",
+      description:
+        "Permanently deletes profile images (current & past), posts, carousels, videos, and stories from PRM-S3 storage and the photos database.",
+      defaultValue: true,
+      testId: "switch-delete-social-media",
+      mutedBox: true,
+    },
+    errorTitle: "Delete Failed",
+    errorFallback: "Failed to delete social accounts",
+    execute: ({ extraSwitch: deleteMedia }) => {
       const qs = deleteMedia ? "?deleteMedia=true" : "";
-      const response = await fetch(`/api/social-accounts/delete-all${qs}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ deleteMedia }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to delete social accounts");
-      }
-
-      return response.json();
+      return apiJson("DELETE", `/api/social-accounts/delete-all${qs}`, { deleteMedia });
     },
-    onSuccess: (data) => {
+    formatSuccessToast: (data) => {
       let description = `Successfully deleted ${data.deleted} social account(s).`;
       if (data.deletedPosts) {
         description += ` ${data.deletedPosts} post(s) removed.`;
@@ -115,361 +190,490 @@ export default function DeleteOptionsPage() {
       if (data.deletedFiles) {
         description += ` ${data.deletedFiles} media file(s) and ${data.deletedPhotos ?? 0} photo record(s) deleted from storage.`;
       }
-      toast({
-        title: "Social Accounts Deleted",
-        description,
-      });
-
-      setIsDeleteSocialsDialogOpen(false);
-      setConfirmDeleteSocials(false);
-
-      queryClient.invalidateQueries({ queryKey: ["/api/social-accounts"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/photos"] });
+      return { title: "Social Accounts Deleted", description };
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Delete Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/social-accounts"] });
+      qc.invalidateQueries({ queryKey: ["/api/photos"] });
     },
-  });
-
-  const handleResetDatabase = () => {
-    if (confirmSliderValue[0] === 100) {
-      resetDatabaseMutation.mutate({ includeExamples });
-    }
-  };
-
-  const handleDeleteAllSocialAccounts = () => {
-    if (confirmDeleteSocials) {
-      deleteAllSocialAccountsMutation.mutate({ deleteMedia: deleteSocialMedia });
-    }
-  };
-
-  const deleteAllFamilyRelationshipsMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/relationships/family", {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to delete family relationships");
-      }
-
-      return response.json();
+  },
+  {
+    id: "delete-family",
+    rowTitle: "Remove All Family Relationships",
+    rowDescription: "Deletes family lineage connections. People remain intact.",
+    triggerLabel: "Remove Family...",
+    triggerIcon: Network,
+    triggerTestId: "button-delete-all-family-relationships-trigger",
+    dialogTitle: "Confirm Family Relationships Deletion",
+    dialogDescription: "This will permanently delete all family tree relationships from the database.",
+    warnings: [
+      "All family-type relationships (spouse, sibling, parent, etc.) will be permanently deleted",
+      "Custom relationship categories (e.g. Friends) will be unaffected",
+      "Family propagation structure will be cleared",
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-delete-family",
+    confirmSwitchTestId: "switch-confirm-family-1",
+    confirmButtonLabel: "Delete Family Relationships",
+    pendingButtonLabel: "Deleting...",
+    confirmButtonTestId: "button-delete-all-family-relationships",
+    errorTitle: "Delete Failed",
+    errorFallback: "Failed to delete family relationships",
+    execute: () => apiJson("DELETE", "/api/relationships/family"),
+    formatSuccessToast: (data) => ({
+      title: "Family Relationships Deleted",
+      description: `Successfully deleted ${data.deleted} family relationships.`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries();
     },
-    onSuccess: (data) => {
-      toast({
-        title: "Family Relationships Deleted",
-        description: `Successfully deleted ${data.deleted} family relationships.`,
-      });
-
-      setIsDeleteFamilyDialogOpen(false);
-      setConfirmDeleteFamily(false);
-
-      queryClient.invalidateQueries();
+  },
+  {
+    id: "reset-database",
+    rowTitle: "Reset Database",
+    rowDescription: "Reinstalls a clean database. Optional mockup seed.",
+    triggerLabel: "Reset Database...",
+    triggerIcon: AlertCircle,
+    triggerTestId: "button-reset-database-trigger",
+    dialogTitle: "Confirm Database Reset",
+    dialogDescription: "This will permanently delete all your data and recreate all tables.",
+    warnings: [
+      "All tables will be dropped and recreated fresh",
+      "All contacts, groups, interactions, and images will be lost",
+      'A new "Me" person record will be initialized',
+    ],
+    confirmGate: "slider",
+    confirmButtonLabel: "Reset Database",
+    pendingButtonLabel: "Resetting...",
+    confirmButtonTestId: "button-confirm-reset",
+    cancelButtonTestId: "button-cancel-reset",
+    extraSwitch: {
+      id: "include-examples",
+      label: "Add Example Data",
+      description: "Include 6 mock people and 2 groups",
+      defaultValue: false,
+      testId: "switch-include-examples",
+      boldLabel: true,
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Delete Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+    errorTitle: "Reset Failed",
+    errorFallback: "Failed to reset database",
+    execute: ({ extraSwitch: includeExamples }) =>
+      apiJson("POST", "/api/reset-database", { includeExamples }),
+    formatSuccessToast: () => ({
+      title: "Database Reset Complete",
+      description: "Your database has been reset successfully. You can now create a new account.",
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries();
     },
-  });
-
-  const handleDeleteAllFamilyRelationships = () => {
-    if (confirmDeleteFamily) {
-      deleteAllFamilyRelationshipsMutation.mutate();
-    }
-  };
-
-  const resetImagesMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/prm-face/reset-images", {
-        method: "POST",
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to reset images and faces");
-      }
-
-      return response.json();
+    onAfterSuccess: (navigate) => {
+      setTimeout(() => {
+        navigate("/welcome");
+      }, 500);
     },
-    onSuccess: (data) => {
+  },
+  {
+    id: "reset-images",
+    rowTitle: "Reset Images & Faces (PRM-Compute)",
+    rowDescription: "Deletes face detection data. Avatars and photos are preserved.",
+    triggerLabel: "Reset Images & Faces...",
+    triggerIcon: ScanFace,
+    triggerTestId: "button-reset-images-trigger",
+    dialogTitle: "Confirm Images & Faces Reset",
+    dialogIcon: ScanFace,
+    dialogDescription:
+      "This will permanently delete all recognition images and detected faces from PRM-Compute and PRM-S3 storage.",
+    warnings: [
+      "Every detected face and its cropped image are deleted from PRM-Compute and PRM-S3 storage",
+      "All recognition-pipeline images (post, interaction, and note photos) are removed from S3 and the database",
+      "Face links are stripped from all people and social account posts",
+      "Profile pictures and social avatars are preserved",
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-reset-images",
+    confirmSwitchTestId: "switch-confirm-reset-images",
+    confirmButtonLabel: "Reset Images & Faces",
+    pendingButtonLabel: "Resetting...",
+    confirmButtonTestId: "button-reset-images",
+    errorTitle: "Reset Failed",
+    errorFallback: "Failed to reset images and faces",
+    execute: () => apiJson("POST", "/api/prm-face/reset-images"),
+    formatSuccessToast: (data) => {
       const local = data.local ?? {};
       let description = `Deleted ${local.photosDeleted ?? 0} images, ${local.facesDeleted ?? 0} faces, and cleared face links from ${local.peopleCleared ?? 0} people.`;
       if (data.faceService?.attempted && !data.faceService?.ok) {
         description += ` Note: PRM-Compute reset did not complete (${data.faceService.error ?? "unknown error"}).`;
       }
-      toast({
-        title: "Images & Faces Reset",
-        description,
-      });
-
-      setIsResetImagesDialogOpen(false);
-      setConfirmResetImages(false);
-
-      queryClient.invalidateQueries();
+      return { title: "Images & Faces Reset", description };
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Reset Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+    invalidate: (qc) => {
+      qc.invalidateQueries();
     },
-  });
-
-  const handleResetImages = () => {
-    if (confirmResetImages) {
-      resetImagesMutation.mutate();
-    }
-  };
-
-  const deleteAllChatsMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/ai-chats", {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to delete chats");
-      }
-
-      return response.json();
+  },
+  {
+    id: "delete-references",
+    rowTitle: "Delete All References",
+    rowDescription: "Deletes every reference (yearbook / playbill faces), its crop and its face vector.",
+    triggerLabel: "Delete References...",
+    triggerIcon: ScanFace,
+    triggerTestId: "button-delete-all-references-trigger",
+    dialogTitle: "Confirm Delete All References",
+    dialogDescription:
+      "This will permanently delete every reference from PRM, its face vector from PRM-Compute and its crop from storage.",
+    warnings: [
+      "All imported yearbook and playbill references will be deleted",
+      "People, photos and the standard face data are unaffected",
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-delete-references",
+    confirmSwitchTestId: "switch-confirm-delete-references",
+    confirmButtonLabel: "Delete All References",
+    pendingButtonLabel: "Deleting...",
+    confirmButtonTestId: "button-delete-all-references",
+    errorTitle: "Delete Failed",
+    errorFallback: "Failed to delete references",
+    execute: () => apiJson<{ deleted: number; cropsError: string | null }>("DELETE", "/api/references/all"),
+    formatSuccessToast: (data) => ({
+      title: "References Deleted",
+      description: `Deleted ${data.deleted} reference(s).${data.cropsError ? ` Some crops could not be removed: ${data.cropsError}` : ""}`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("/api/references") });
     },
-    onSuccess: (data) => {
-      toast({
-        title: "Chats Deleted",
-        description: `Successfully deleted ${data.deleted} chats.`,
-      });
-
-      setIsDeleteChatsDialogOpen(false);
-      setConfirmDeleteChats(false);
-
-      queryClient.invalidateQueries({ queryKey: ["/api/ai-chats"] });
+  },
+  {
+    id: "delete-chats",
+    rowTitle: "Delete All Chats",
+    rowDescription: "Deletes all AI chat conversations and history.",
+    triggerLabel: "Delete All Chats...",
+    triggerIcon: MessageSquare,
+    triggerTestId: "button-delete-all-chats-trigger",
+    dialogTitle: "Confirm Delete All Chats",
+    dialogDescription: "This will permanently delete all AI chat conversations from the database.",
+    warnings: [
+      "All AI chats and their full message history will be permanently deleted",
+      "Saved system messages and titles will be lost",
+      "Other data (people, groups, interactions) is unaffected",
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-delete-chats",
+    confirmSwitchTestId: "switch-confirm-delete-chats",
+    confirmButtonLabel: "Delete All Chats",
+    pendingButtonLabel: "Deleting...",
+    confirmButtonTestId: "button-delete-all-chats",
+    errorTitle: "Delete Failed",
+    errorFallback: "Failed to delete chats",
+    execute: () => apiJson("DELETE", "/api/ai-chats"),
+    formatSuccessToast: (data) => ({
+      title: "Chats Deleted",
+      description: `Successfully deleted ${data.deleted} chats.`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/ai-chats"] });
     },
-    onError: (error: Error) => {
-      toast({
-        title: "Delete Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
-
-  const handleDeleteAllChats = () => {
-    if (confirmDeleteChats) {
-      deleteAllChatsMutation.mutate();
-    }
-  };
-
-  const deleteAllReferencesMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/references/all", { method: "DELETE" });
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(error.error || "Failed to delete references");
-      }
-      return response.json() as Promise<{ deleted: number; cropsError: string | null }>;
-    },
-    onSuccess: (data) => {
-      toast({
-        title: "References Deleted",
-        description: `Deleted ${data.deleted} reference(s).${data.cropsError ? ` Some crops could not be removed: ${data.cropsError}` : ""}`,
-      });
-      setIsDeleteReferencesDialogOpen(false);
-      setConfirmDeleteReferences(false);
-      queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("/api/references") });
-    },
-    onError: (error: Error) => {
-      toast({ title: "Delete Failed", description: error.message, variant: "destructive" });
-    },
-  });
-
-  const CHANNEL_OPTIONS = [
-    { value: "all", label: "All message types" },
-    { value: "instagram", label: "Instagram" },
-    { value: "phone", label: "Phone (SMS)" },
-    { value: "email", label: "Email" },
-    { value: "discord", label: "Discord" },
-    { value: "x", label: "X (Twitter)" },
-    { value: "facebook", label: "Facebook" },
-    { value: "generic", label: "Generic" },
-  ];
-
-  const deleteMessagesMutation = useMutation({
-    mutationFn: async (channel: string) => {
+  },
+  {
+    id: "delete-messages",
+    rowTitle: "Delete Messages",
+    rowDescription: "Deletes imported conversation histories by channel.",
+    triggerLabel: "Delete Messages...",
+    triggerIcon: MessageSquare,
+    triggerTestId: "button-delete-messages-trigger",
+    dialogTitle: "Confirm Delete Messages",
+    dialogDescription: "This will permanently delete message conversations and their full history.",
+    warnings: [
+      "Selected conversations, their messages, and attachments metadata are permanently deleted",
+      "Imported media files are not removed from storage",
+      "People, social accounts, and other data are unaffected",
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-delete-messages",
+    confirmSwitchTestId: "switch-confirm-delete-messages",
+    confirmButtonLabel: "Delete Messages",
+    pendingButtonLabel: "Deleting...",
+    confirmButtonTestId: "button-delete-messages",
+    hasChannelSelect: true,
+    errorTitle: "Delete Failed",
+    errorFallback: "Failed to delete messages",
+    execute: ({ channel }) => {
       const qs = channel !== "all" ? `?channelType=${encodeURIComponent(channel)}` : "";
-      const response = await fetch(`/api/conversations/delete-all${qs}`, {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to delete messages");
-      }
-
-      return response.json();
+      return apiJson("DELETE", `/api/conversations/delete-all${qs}`);
     },
-    onSuccess: (data) => {
-      toast({
-        title: "Messages Deleted",
-        description: `Deleted ${data.conversations} conversation(s) and ${data.messages} message(s).`,
-      });
-
-      setIsDeleteMessagesDialogOpen(false);
-      setConfirmDeleteMessages(false);
-      setDeleteMessagesChannel("all");
-
-      queryClient.invalidateQueries({ queryKey: ["/api/conversations/paginated"] });
+    formatSuccessToast: (data) => ({
+      title: "Messages Deleted",
+      description: `Deleted ${data.conversations} conversation(s) and ${data.messages} message(s).`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/conversations/paginated"] });
     },
-    onError: (error: Error) => {
+  },
+  {
+    id: "delete-recent-people",
+    rowTitle: "Delete People Created in Past 24 Hours",
+    rowDescription: "Deletes contacts created in the last 24 hours (for accidental imports).",
+    triggerLabel: "Delete Recent People...",
+    triggerIcon: Users,
+    triggerTestId: "button-delete-recent-people-trigger",
+    dialogTitle: "Confirm Deletion of Recent People",
+    dialogDescription: "This will permanently delete all people records created in the past 24 hours.",
+    warnings: [
+      "All contacts created in the past 24 hours will be permanently deleted",
+      "Associated notes and relationships for those contacts will be removed",
+      "Linked social accounts will be preserved (unlinked rather than deleted)",
+      'Your "Me" profile and older contacts will not be affected',
+    ],
+    confirmGate: "switch",
+    confirmSwitchId: "confirm-delete-recent-people",
+    confirmSwitchTestId: "switch-confirm-delete-recent-people",
+    confirmButtonLabel: "Delete Recent People",
+    pendingButtonLabel: "Deleting...",
+    confirmButtonTestId: "button-delete-recent-people",
+    errorTitle: "Delete Failed",
+    errorFallback: "Failed to delete recent people",
+    execute: () => apiJson("DELETE", "/api/people/created-past-24-hours"),
+    formatSuccessToast: (data) => ({
+      title: "Recent People Deleted",
+      description: `Successfully deleted ${data.deleted} person record(s) created in the past 24 hours.`,
+    }),
+    invalidate: (qc) => {
+      qc.invalidateQueries({ queryKey: ["/api/people"] });
+      qc.invalidateQueries({ queryKey: ["/api/people/paginated"] });
+      qc.invalidateQueries({ queryKey: ["/api/social-accounts"] });
+    },
+  },
+];
+
+interface DestructiveConfirmDialogProps {
+  action: DestructiveActionDescriptor | null;
+  onClose: () => void;
+  isPending: boolean;
+  onConfirm: (action: DestructiveActionDescriptor, params: ConfirmParams) => void;
+}
+
+function DestructiveConfirmDialog({
+  action,
+  onClose,
+  isPending,
+  onConfirm,
+}: DestructiveConfirmDialogProps) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [sliderValue, setSliderValue] = useState([0]);
+  const [extraSwitch, setExtraSwitch] = useState(false);
+  const [channel, setChannel] = useState("all");
+
+  useEffect(() => {
+    setConfirmed(false);
+    setSliderValue([0]);
+    setExtraSwitch(action?.extraSwitch?.defaultValue ?? false);
+    setChannel("all");
+  }, [action]);
+
+  if (!action) return null;
+
+  const DialogIcon = action.dialogIcon ?? AlertCircle;
+  const isGateSatisfied = action.confirmGate === "slider" ? sliderValue[0] === 100 : confirmed;
+
+  return (
+    <Dialog
+      open={!!action}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="text-destructive flex items-center gap-2">
+            <DialogIcon className="h-5 w-5" />
+            {action.dialogTitle}
+          </DialogTitle>
+          <DialogDescription>{action.dialogDescription}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-2">
+          {action.hasChannelSelect && (
+            <div className="space-y-2">
+              <Label htmlFor="delete-messages-channel" className="text-sm font-medium">
+                Message type
+              </Label>
+              <Select value={channel} onValueChange={setChannel}>
+                <SelectTrigger id="delete-messages-channel" data-testid="select-delete-messages-channel">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CHANNEL_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {channel === "all"
+                  ? "Every conversation across all channels will be deleted."
+                  : `Only ${CHANNEL_OPTIONS.find((o) => o.value === channel)?.label} conversations will be deleted.`}
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
+            <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
+            <ul className="list-disc list-inside space-y-1 text-muted-foreground">
+              {action.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+
+          {action.extraSwitch && (
+            <div
+              className={`flex items-center justify-between rounded-md border p-4${
+                action.extraSwitch.mutedBox ? " bg-muted/40" : ""
+              }`}
+            >
+              <div className={action.extraSwitch.mutedBox ? "space-y-0.5 pr-4" : "space-y-0.5"}>
+                <Label
+                  htmlFor={action.extraSwitch.id}
+                  className={`text-sm cursor-pointer ${
+                    action.extraSwitch.boldLabel ? "font-semibold" : "font-medium"
+                  }`}
+                >
+                  {action.extraSwitch.label}
+                </Label>
+                <p className="text-xs text-muted-foreground">{action.extraSwitch.description}</p>
+              </div>
+              <Switch
+                id={action.extraSwitch.id}
+                checked={extraSwitch}
+                onCheckedChange={setExtraSwitch}
+                data-testid={action.extraSwitch.testId}
+              />
+            </div>
+          )}
+
+          {action.confirmGate === "switch" ? (
+            <div className="flex items-center justify-between rounded-md border p-4">
+              <Label
+                htmlFor={action.confirmSwitchId}
+                className="text-sm font-medium pr-4 leading-normal"
+              >
+                I understand that this action is irreversible and wish to proceed
+              </Label>
+              <Switch
+                id={action.confirmSwitchId}
+                checked={confirmed}
+                onCheckedChange={setConfirmed}
+                data-testid={action.confirmSwitchTestId}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-sm font-medium">Slide to confirm reset</Label>
+                  <span className="text-xs text-muted-foreground">{sliderValue[0]}%</span>
+                </div>
+                <div className="relative">
+                  <Slider
+                    value={sliderValue}
+                    onValueChange={setSliderValue}
+                    max={100}
+                    step={1}
+                    className="w-full"
+                    data-testid="slider-confirm-reset"
+                  />
+                  <div className="flex justify-between mt-1 text-xs text-muted-foreground">
+                    <span>Cancel</span>
+                    <span>Confirm Reset</span>
+                  </div>
+                </div>
+              </div>
+
+              {sliderValue[0] === 100 && (
+                <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 rounded-md p-3">
+                  <AlertCircle className="h-4 w-4" />
+                  <span>Ready to reset. Click the button below to proceed.</span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            variant="outline"
+            onClick={onClose}
+            data-testid={action.cancelButtonTestId}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => {
+              if (isGateSatisfied) {
+                onConfirm(action, { extraSwitch, channel });
+              }
+            }}
+            disabled={!isGateSatisfied || isPending}
+            data-testid={action.confirmButtonTestId}
+          >
+            {isPending ? action.pendingButtonLabel : action.confirmButtonLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function DeleteOptionsPage() {
+  const [activeDestructiveAction, setActiveDestructiveAction] =
+    useState<DestructiveActionDescriptor | null>(null);
+  const [pendingMaintenanceId, setPendingMaintenanceId] = useState<string | null>(null);
+
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [, navigate] = useLocation();
+
+  const maintenanceMutation = useMutation({
+    mutationFn: async (action: MaintenanceActionDescriptor) => {
+      setPendingMaintenanceId(action.id);
+      return action.execute();
+    },
+    onSuccess: (data, action) => {
+      const { title, description } = action.formatSuccessToast(data);
+      toast({ title, description });
+      action.invalidate(queryClient);
+    },
+    onError: (error: unknown, action) => {
       toast({
-        title: "Delete Failed",
-        description: error.message,
+        title: action.errorTitle,
+        description: getApiErrorMessage(error, action.errorFallback),
         variant: "destructive",
       });
     },
-  });
-
-  const handleDeleteMessages = () => {
-    if (confirmDeleteMessages) {
-      deleteMessagesMutation.mutate(deleteMessagesChannel);
-    }
-  };
-
-  const deleteRecentPeopleMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/people/created-past-24-hours", {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to delete recent people");
-      }
-
-      return response.json();
-    },
-    onSuccess: (data) => {
-      toast({
-        title: "Recent People Deleted",
-        description: `Successfully deleted ${data.deleted} person record(s) created in the past 24 hours.`,
-      });
-
-      setIsDeleteRecentPeopleDialogOpen(false);
-      setConfirmDeleteRecentPeople(false);
-
-      queryClient.invalidateQueries({ queryKey: ["/api/people"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/people/paginated"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/social-accounts"] });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Delete Failed",
-        description: error.message,
-        variant: "destructive",
-      });
+    onSettled: () => {
+      setPendingMaintenanceId(null);
     },
   });
 
-  const handleDeleteRecentPeople = () => {
-    if (confirmDeleteRecentPeople) {
-      deleteRecentPeopleMutation.mutate();
-    }
-  };
-
-  const removeDuplicatesMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/social-accounts/remove-duplicates", {
-        method: "POST",
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to remove duplicate social accounts");
-      }
-
-      return response.json();
+  const destructiveMutation = useMutation({
+    mutationFn: async ({
+      action,
+      params,
+    }: {
+      action: DestructiveActionDescriptor;
+      params: ConfirmParams;
+    }) => action.execute(params),
+    onSuccess: (data, { action }) => {
+      const { title, description } = action.formatSuccessToast(data);
+      toast({ title, description });
+      setActiveDestructiveAction(null);
+      action.invalidate(queryClient);
+      action.onAfterSuccess?.(navigate);
     },
-    onSuccess: (data) => {
+    onError: (error: unknown, { action }) => {
       toast({
-        title: "Duplicate accounts cleaned",
-        description: `Successfully removed ${data.deleted} duplicate social accounts.`,
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/social-accounts"] });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Cleanup Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
-
-  const handleRemoveDuplicates = () => {
-    removeDuplicatesMutation.mutate();
-  };
-
-  const removeDuplicateTypesMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/maintenance/remove-duplicate-types", {
-        method: "POST",
-      });
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to remove duplicate types");
-      }
-      return response.json();
-    },
-    onSuccess: (data) => {
-      toast({
-        title: "Duplicate types cleaned",
-        description: `Removed ${data.deletedRelationshipTypes} relationship type(s) and ${data.deletedInteractionTypes} interaction type(s).`,
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/relationship-types"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/interaction-types"] });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Cleanup Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
-
-  const correctPhoneSchemaMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/maintenance/correct-phone-schema", {
-        method: "POST",
-      });
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to correct phone number schema");
-      }
-      return response.json();
-    },
-    onSuccess: (data) => {
-      toast({
-        title: "Phone numbers corrected",
-        description: `Successfully corrected ${data.corrected} phone number(s).`,
-      });
-      queryClient.invalidateQueries({ queryKey: ["/api/people"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/people/paginated"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/me"] });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Correction Failed",
-        description: error.message,
+        title: action.errorTitle,
+        description: getApiErrorMessage(error, action.errorFallback),
         variant: "destructive",
       });
     },
@@ -478,7 +682,9 @@ export default function DeleteOptionsPage() {
   return (
     <div className="container max-w-full py-3 md:py-8 px-4 md:pl-12 mx-auto md:mx-0">
       <div className="mb-6 max-w-3xl">
-        <h1 className="text-2xl font-semibold" data-testid="text-page-title">Delete Options</h1>
+        <h1 className="text-2xl font-semibold" data-testid="text-page-title">
+          Delete Options
+        </h1>
         <p className="text-muted-foreground">Manage destructive operations for your data</p>
       </div>
 
@@ -490,92 +696,43 @@ export default function DeleteOptionsPage() {
               <Users className="h-5 w-5" />
               Data Maintenance
             </CardTitle>
-            <CardDescription>
-              Scan, clean, and optimize your database records
-            </CardDescription>
+            <CardDescription>Scan, clean, and optimize your database records</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border bg-card">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm">Remove Duplicate Social Accounts</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Merges duplicate accounts sharing the same platform and username.
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                onClick={handleRemoveDuplicates}
-                disabled={removeDuplicatesMutation.isPending}
-                className="border-orange-500/50 hover:bg-orange-500/10 hover:text-orange-500 shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-remove-duplicate-social-accounts"
-              >
-                {removeDuplicatesMutation.isPending ? (
-                  <>
-                    <div className="h-4 w-4 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  <>
-                    <Trash2 className="h-4 w-4 text-orange-500" />
-                    Remove Duplicates
-                  </>
-                )}
-              </Button>
-            </div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border bg-card">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm">Remove Duplicate Types</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Merges duplicate relationship and interaction types by name.
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                onClick={() => removeDuplicateTypesMutation.mutate()}
-                disabled={removeDuplicateTypesMutation.isPending}
-                className="border-orange-500/50 hover:bg-orange-500/10 hover:text-orange-500 shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-remove-duplicate-types"
-              >
-                {removeDuplicateTypesMutation.isPending ? (
-                  <>
-                    <div className="h-4 w-4 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  <>
-                    <Trash2 className="h-4 w-4 text-orange-500" />
-                    Remove Duplicates
-                  </>
-                )}
-              </Button>
-            </div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border bg-card">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm">Correct Phone Number Schema</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Normalizes phone numbers to standard format.
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                onClick={() => correctPhoneSchemaMutation.mutate()}
-                disabled={correctPhoneSchemaMutation.isPending}
-                className="border-orange-500/50 hover:bg-orange-500/10 hover:text-orange-500 shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-correct-phone-number-schema"
-              >
-                {correctPhoneSchemaMutation.isPending ? (
-                  <>
-                    <div className="h-4 w-4 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  <>
-                    <Users className="h-4 w-4 text-orange-500" />
-                    Correct Schema
-                  </>
-                )}
-              </Button>
-            </div>
+            {MAINTENANCE_ACTIONS.map((action) => {
+              const Icon = action.icon;
+              const isPending = pendingMaintenanceId === action.id;
+              return (
+                <div
+                  key={action.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border bg-card"
+                >
+                  <div className="space-y-1">
+                    <h4 className="font-semibold text-sm">{action.title}</h4>
+                    <p className="text-xs text-muted-foreground max-w-md">{action.description}</p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    onClick={() => maintenanceMutation.mutate(action)}
+                    disabled={isPending}
+                    className="border-orange-500/50 hover:bg-orange-500/10 hover:text-orange-500 shrink-0 self-start sm:self-center gap-2"
+                    data-testid={action.testId}
+                  >
+                    {isPending ? (
+                      <>
+                        <div className="h-4 w-4 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
+                        Processing...
+                      </>
+                    ) : (
+                      <>
+                        <Icon className="h-4 w-4 text-orange-500" />
+                        {action.buttonLabel}
+                      </>
+                    )}
+                  </Button>
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
 
@@ -591,730 +748,41 @@ export default function DeleteOptionsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            
-            {/* Row 1: Remove All Social Accounts */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Remove All Social Accounts</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes all social profiles, posts, and relations.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsDeleteSocialsDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-delete-all-social-accounts-trigger"
-              >
-                <Trash2 className="h-4 w-4" />
-                Remove Social Accounts...
-              </Button>
-            </div>
-
-            {/* Row 2: Remove All Family Relationships */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Remove All Family Relationships</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes family lineage connections. People remain intact.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsDeleteFamilyDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-delete-all-family-relationships-trigger"
-              >
-                <Network className="h-4 w-4" />
-                Remove Family...
-              </Button>
-            </div>
-
-            {/* Row 3: Reset Database */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Reset Database</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Reinstalls a clean database. Optional mockup seed.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsResetDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-reset-database-trigger"
-              >
-                <AlertCircle className="h-4 w-4" />
-                Reset Database...
-              </Button>
-            </div>
-
-            {/* Row 4: Reset Images & Faces */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Reset Images &amp; Faces (PRM-Compute)</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes face detection data. Avatars and photos are preserved.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsResetImagesDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-reset-images-trigger"
-              >
-                <ScanFace className="h-4 w-4" />
-                Reset Images &amp; Faces...
-              </Button>
-            </div>
-
-            {/* Delete All References */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Delete All References</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes every reference (yearbook / playbill faces), its crop and its face vector.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsDeleteReferencesDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-delete-all-references-trigger"
-              >
-                <ScanFace className="h-4 w-4" />
-                Delete References...
-              </Button>
-            </div>
-
-            {/* Row 5: Delete All Chats */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Delete All Chats</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes all AI chat conversations and history.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsDeleteChatsDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-delete-all-chats-trigger"
-              >
-                <MessageSquare className="h-4 w-4" />
-                Delete All Chats...
-              </Button>
-            </div>
-
-            {/* Row 6: Delete Messages */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Delete Messages</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes imported conversation histories by channel.
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsDeleteMessagesDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-delete-messages-trigger"
-              >
-                <MessageSquare className="h-4 w-4" />
-                Delete Messages...
-              </Button>
-            </div>
-
-            {/* Row 7: Delete People Created in Past 24 Hours */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5">
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-destructive">Delete People Created in Past 24 Hours</h4>
-                <p className="text-xs text-muted-foreground max-w-md">
-                  Deletes contacts created in the last 24 hours (for accidental imports).
-                </p>
-              </div>
-              <Button
-                variant="destructive"
-                onClick={() => setIsDeleteRecentPeopleDialogOpen(true)}
-                className="shrink-0 self-start sm:self-center gap-2"
-                data-testid="button-delete-recent-people-trigger"
-              >
-                <Users className="h-4 w-4" />
-                Delete Recent People...
-              </Button>
-            </div>
-
+            {DESTRUCTIVE_ACTIONS.map((action) => {
+              const Icon = action.triggerIcon;
+              return (
+                <div
+                  key={action.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-md border border-destructive/10 bg-destructive/5"
+                >
+                  <div className="space-y-1">
+                    <h4 className="font-semibold text-sm text-destructive">{action.rowTitle}</h4>
+                    <p className="text-xs text-muted-foreground max-w-md">
+                      {action.rowDescription}
+                    </p>
+                  </div>
+                  <Button
+                    variant="destructive"
+                    onClick={() => setActiveDestructiveAction(action)}
+                    className="shrink-0 self-start sm:self-center gap-2"
+                    data-testid={action.triggerTestId}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {action.triggerLabel}
+                  </Button>
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       </div>
 
-      {/* Dialog: Delete Social Accounts */}
-      <Dialog open={isDeleteSocialsDialogOpen} onOpenChange={(open) => {
-        setIsDeleteSocialsDialogOpen(open);
-        if (!open) setConfirmDeleteSocials(false);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Social Accounts Deletion
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete all social accounts from the database.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>All social accounts will be permanently deleted</li>
-                <li>Follower and following relationships will be lost</li>
-                <li>Links to people will be removed</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4 bg-muted/40">
-              <div className="space-y-0.5 pr-4">
-                <Label htmlFor="delete-social-media" className="text-sm font-medium cursor-pointer">
-                  Delete associated media from storage
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Permanently deletes profile images (current & past), posts, carousels, videos, and stories from PRM-S3 storage and the photos database.
-                </p>
-              </div>
-              <Switch
-                id="delete-social-media"
-                checked={deleteSocialMedia}
-                onCheckedChange={setDeleteSocialMedia}
-                data-testid="switch-delete-social-media"
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-delete-socials" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-delete-socials"
-                checked={confirmDeleteSocials}
-                onCheckedChange={setConfirmDeleteSocials}
-                data-testid="switch-confirm-1"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsDeleteSocialsDialogOpen(false);
-                setConfirmDeleteSocials(false);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteAllSocialAccounts}
-              disabled={!confirmDeleteSocials || deleteAllSocialAccountsMutation.isPending}
-              data-testid="button-delete-all-social-accounts"
-            >
-              {deleteAllSocialAccountsMutation.isPending ? "Deleting..." : "Delete All Social Accounts"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Delete Family Relationships */}
-      <Dialog open={isDeleteFamilyDialogOpen} onOpenChange={(open) => {
-        setIsDeleteFamilyDialogOpen(open);
-        if (!open) setConfirmDeleteFamily(false);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Family Relationships Deletion
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete all family tree relationships from the database.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>All family-type relationships (spouse, sibling, parent, etc.) will be permanently deleted</li>
-                <li>Custom relationship categories (e.g. Friends) will be unaffected</li>
-                <li>Family propagation structure will be cleared</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-delete-family" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-delete-family"
-                checked={confirmDeleteFamily}
-                onCheckedChange={setConfirmDeleteFamily}
-                data-testid="switch-confirm-family-1"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsDeleteFamilyDialogOpen(false);
-                setConfirmDeleteFamily(false);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteAllFamilyRelationships}
-              disabled={!confirmDeleteFamily || deleteAllFamilyRelationshipsMutation.isPending}
-              data-testid="button-delete-all-family-relationships"
-            >
-              {deleteAllFamilyRelationshipsMutation.isPending ? "Deleting..." : "Delete Family Relationships"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Reset Images & Faces */}
-      <Dialog open={isResetImagesDialogOpen} onOpenChange={(open) => {
-        setIsResetImagesDialogOpen(open);
-        if (!open) setConfirmResetImages(false);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <ScanFace className="h-5 w-5" />
-              Confirm Images &amp; Faces Reset
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete all recognition images and detected faces from PRM-Compute and PRM-S3 storage.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>Every detected face and its cropped image are deleted from PRM-Compute and PRM-S3 storage</li>
-                <li>All recognition-pipeline images (post, interaction, and note photos) are removed from S3 and the database</li>
-                <li>Face links are stripped from all people and social account posts</li>
-                <li>Profile pictures and social avatars are preserved</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-reset-images" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-reset-images"
-                checked={confirmResetImages}
-                onCheckedChange={setConfirmResetImages}
-                data-testid="switch-confirm-reset-images"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsResetImagesDialogOpen(false);
-                setConfirmResetImages(false);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleResetImages}
-              disabled={!confirmResetImages || resetImagesMutation.isPending}
-              data-testid="button-reset-images"
-            >
-              {resetImagesMutation.isPending ? "Resetting..." : "Reset Images & Faces"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Delete All References */}
-      <Dialog open={isDeleteReferencesDialogOpen} onOpenChange={(open) => {
-        setIsDeleteReferencesDialogOpen(open);
-        if (!open) setConfirmDeleteReferences(false);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Delete All References
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete every reference from PRM, its face vector from PRM-Compute and its crop from storage.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>All imported yearbook and playbill references will be deleted</li>
-                <li>People, photos and the standard face data are unaffected</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-delete-references" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-delete-references"
-                checked={confirmDeleteReferences}
-                onCheckedChange={setConfirmDeleteReferences}
-                data-testid="switch-confirm-delete-references"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setIsDeleteReferencesDialogOpen(false)}>Cancel</Button>
-            <Button
-              variant="destructive"
-              onClick={() => deleteAllReferencesMutation.mutate()}
-              disabled={!confirmDeleteReferences || deleteAllReferencesMutation.isPending}
-              data-testid="button-delete-all-references"
-            >
-              {deleteAllReferencesMutation.isPending ? "Deleting..." : "Delete All References"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Delete All Chats */}
-      <Dialog open={isDeleteChatsDialogOpen} onOpenChange={(open) => {
-        setIsDeleteChatsDialogOpen(open);
-        if (!open) setConfirmDeleteChats(false);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Delete All Chats
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete all AI chat conversations from the database.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>All AI chats and their full message history will be permanently deleted</li>
-                <li>Saved system messages and titles will be lost</li>
-                <li>Other data (people, groups, interactions) is unaffected</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-delete-chats" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-delete-chats"
-                checked={confirmDeleteChats}
-                onCheckedChange={setConfirmDeleteChats}
-                data-testid="switch-confirm-delete-chats"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsDeleteChatsDialogOpen(false);
-                setConfirmDeleteChats(false);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteAllChats}
-              disabled={!confirmDeleteChats || deleteAllChatsMutation.isPending}
-              data-testid="button-delete-all-chats"
-            >
-              {deleteAllChatsMutation.isPending ? "Deleting..." : "Delete All Chats"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Delete Messages */}
-      <Dialog open={isDeleteMessagesDialogOpen} onOpenChange={(open) => {
-        setIsDeleteMessagesDialogOpen(open);
-        if (!open) {
-          setConfirmDeleteMessages(false);
-          setDeleteMessagesChannel("all");
-        }
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Delete Messages
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete message conversations and their full history.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <Label htmlFor="delete-messages-channel" className="text-sm font-medium">
-                Message type
-              </Label>
-              <Select value={deleteMessagesChannel} onValueChange={setDeleteMessagesChannel}>
-                <SelectTrigger id="delete-messages-channel" data-testid="select-delete-messages-channel">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CHANNEL_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                {deleteMessagesChannel === "all"
-                  ? "Every conversation across all channels will be deleted."
-                  : `Only ${CHANNEL_OPTIONS.find((o) => o.value === deleteMessagesChannel)?.label} conversations will be deleted.`}
-              </p>
-            </div>
-
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>Selected conversations, their messages, and attachments metadata are permanently deleted</li>
-                <li>Imported media files are not removed from storage</li>
-                <li>People, social accounts, and other data are unaffected</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-delete-messages" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-delete-messages"
-                checked={confirmDeleteMessages}
-                onCheckedChange={setConfirmDeleteMessages}
-                data-testid="switch-confirm-delete-messages"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsDeleteMessagesDialogOpen(false);
-                setConfirmDeleteMessages(false);
-                setDeleteMessagesChannel("all");
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteMessages}
-              disabled={!confirmDeleteMessages || deleteMessagesMutation.isPending}
-              data-testid="button-delete-messages"
-            >
-              {deleteMessagesMutation.isPending ? "Deleting..." : "Delete Messages"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Reset Database */}
-      <Dialog open={isResetDialogOpen} onOpenChange={(open) => {
-        setIsResetDialogOpen(open);
-        if (!open) {
-          setConfirmSliderValue([0]);
-          setIncludeExamples(false);
-        }
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Database Reset
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete all your data and recreate all tables.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>All tables will be dropped and recreated fresh</li>
-                <li>All contacts, groups, interactions, and images will be lost</li>
-                <li>A new "Me" person record will be initialized</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <div className="space-y-0.5">
-                <Label htmlFor="include-examples" className="text-sm font-semibold">
-                  Add Example Data
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Include 6 mock people and 2 groups
-                </p>
-              </div>
-              <Switch
-                id="include-examples"
-                checked={includeExamples}
-                onCheckedChange={setIncludeExamples}
-                data-testid="switch-include-examples"
-              />
-            </div>
-
-            <div className="space-y-3 pt-2">
-              <div className="flex items-center justify-between">
-                <Label className="text-sm font-medium">
-                  Slide to confirm reset
-                </Label>
-                <span className="text-xs text-muted-foreground">
-                  {confirmSliderValue[0]}%
-                </span>
-              </div>
-              <div className="relative">
-                <Slider
-                  value={confirmSliderValue}
-                  onValueChange={setConfirmSliderValue}
-                  max={100}
-                  step={1}
-                  className="w-full"
-                  data-testid="slider-confirm-reset"
-                />
-                <div className="flex justify-between mt-1 text-xs text-muted-foreground">
-                  <span>Cancel</span>
-                  <span>Confirm Reset</span>
-                </div>
-              </div>
-            </div>
-
-            {confirmSliderValue[0] === 100 && (
-              <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 rounded-md p-3">
-                <AlertCircle className="h-4 w-4" />
-                <span>Ready to reset. Click the button below to proceed.</span>
-              </div>
-            )}
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsResetDialogOpen(false);
-                setConfirmSliderValue([0]);
-                setIncludeExamples(false);
-              }}
-              data-testid="button-cancel-reset"
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleResetDatabase}
-              disabled={confirmSliderValue[0] !== 100 || resetDatabaseMutation.isPending}
-              data-testid="button-confirm-reset"
-            >
-              {resetDatabaseMutation.isPending ? "Resetting..." : "Reset Database"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Dialog: Delete People Created in Past 24 Hours */}
-      <Dialog open={isDeleteRecentPeopleDialogOpen} onOpenChange={(open) => {
-        setIsDeleteRecentPeopleDialogOpen(open);
-        if (!open) setConfirmDeleteRecentPeople(false);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="text-destructive flex items-center gap-2">
-              <AlertCircle className="h-5 w-5" />
-              Confirm Deletion of Recent People
-            </DialogTitle>
-            <DialogDescription>
-              This will permanently delete all people records created in the past 24 hours.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4 text-sm text-destructive">
-              <p className="font-semibold mb-2">Warning: This action cannot be undone</p>
-              <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>All contacts created in the past 24 hours will be permanently deleted</li>
-                <li>Associated notes and relationships for those contacts will be removed</li>
-                <li>Linked social accounts will be preserved (unlinked rather than deleted)</li>
-                <li>Your "Me" profile and older contacts will not be affected</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border p-4">
-              <Label htmlFor="confirm-delete-recent-people" className="text-sm font-medium pr-4 leading-normal">
-                I understand that this action is irreversible and wish to proceed
-              </Label>
-              <Switch
-                id="confirm-delete-recent-people"
-                checked={confirmDeleteRecentPeople}
-                onCheckedChange={setConfirmDeleteRecentPeople}
-                data-testid="switch-confirm-delete-recent-people"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setIsDeleteRecentPeopleDialogOpen(false);
-                setConfirmDeleteRecentPeople(false);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteRecentPeople}
-              disabled={!confirmDeleteRecentPeople || deleteRecentPeopleMutation.isPending}
-              data-testid="button-delete-recent-people"
-            >
-              {deleteRecentPeopleMutation.isPending ? "Deleting..." : "Delete Recent People"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DestructiveConfirmDialog
+        action={activeDestructiveAction}
+        onClose={() => setActiveDestructiveAction(null)}
+        isPending={destructiveMutation.isPending}
+        onConfirm={(action, params) => destructiveMutation.mutate({ action, params })}
+      />
     </div>
   );
 }
-

@@ -11,6 +11,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { downloadBlob } from "@/lib/download";
 import type { SocialAccountWithCurrentProfile } from "@shared/schema";
 
 interface ExportSocialAccountDialogProps {
@@ -48,14 +49,7 @@ export function ExportSocialAccountDialog({
       }
 
       const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${account.username || "social_account"}_export.xml`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      downloadBlob(blob, `${account.username || "social_account"}_export.xml`);
 
       toast({
         title: "Export Successful",

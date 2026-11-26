@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Loader2, RefreshCw, ServerOff } from "lucide-react";
-import { useServiceStatuses } from "@/components/status-dot";
+import { useServiceStatuses } from "@/hooks/use-service-statuses";
 
 /**
  * PRM-S3 is the only media store, so an outage breaks every upload and image

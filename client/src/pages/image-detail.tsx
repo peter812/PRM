@@ -3,11 +3,11 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRoute, useLocation } from "wouter";
 import { Loader2, ChevronLeft, ImageOff, CheckCircle2, XCircle, ExternalLink, Trash2 } from "lucide-react";
-import { format } from "date-fns";
 import type { Photo, Person, SocialAccountWithCurrentProfile } from "@shared/schema";
 import { withImageSize } from "@shared/image-size";
 import { Button } from "@/components/ui/button";
 import { imageDetailHref } from "@/lib/image-link";
+import { formatTimestampWithSeconds } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import {
   AlertDialog,
@@ -23,11 +23,6 @@ import { PhotoFaces, photoFacesKey } from "@/components/photo-faces";
 import { faceColor } from "@/components/face-box-overlay";
 import { OcrRunDialog, isOcrData } from "@/components/ocr-run-dialog";
 import { ReferenceMatchesDialog, type ReferenceProbe } from "@/components/reference-matches-dialog";
-
-function formatDate(d: string | Date | null | undefined): string {
-  if (!d) return "—";
-  return format(new Date(d), "MMM d, yyyy HH:mm:ss");
-}
 
 function StatusChip({ label, value, busy, onClick, testId }: { label: string; value: boolean; busy?: boolean; onClick?: () => void; testId?: string }) {
   const Icon = busy ? Loader2 : value ? CheckCircle2 : XCircle;
@@ -391,7 +386,7 @@ export default function ImageDetailPage() {
       {/* Creation date */}
       <div className="mb-6 text-sm" data-testid="text-creation-date">
         <span className="text-muted-foreground">Created: </span>
-        <span>{formatDate(photo.uploadedAt)}</span>
+        <span>{formatTimestampWithSeconds(photo.uploadedAt)}</span>
       </div>
 
       {/* Image description (only if non-empty) */}
@@ -616,15 +611,15 @@ export default function ImageDetailPage() {
           Deep info — action dates
         </h2>
         <div className="border rounded-md px-3">
-          <MetaRow label="Uploaded" value={formatDate(photo.uploadedAt)} testId="text-date-uploaded" />
-          <MetaRow label="Processed" value={formatDate(photo.processedAt)} testId="text-date-processed" />
+          <MetaRow label="Uploaded" value={formatTimestampWithSeconds(photo.uploadedAt)} testId="text-date-uploaded" />
+          <MetaRow label="Processed" value={formatTimestampWithSeconds(photo.processedAt)} testId="text-date-processed" />
           <MetaRow
             label="AI description"
-            value={formatDate(photo.imageDescriptionAt)}
+            value={formatTimestampWithSeconds(photo.imageDescriptionAt)}
             testId="text-date-ai-description"
           />
-          <MetaRow label="Face detection" value={formatDate(photo.faceIdAt)} testId="text-date-face-id" />
-          <MetaRow label="OCR" value={formatDate(photo.ocrAt)} testId="text-date-ocr" />
+          <MetaRow label="Face detection" value={formatTimestampWithSeconds(photo.faceIdAt)} testId="text-date-face-id" />
+          <MetaRow label="OCR" value={formatTimestampWithSeconds(photo.ocrAt)} testId="text-date-ocr" />
         </div>
       </div>
 

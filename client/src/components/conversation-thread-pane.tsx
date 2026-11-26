@@ -31,6 +31,7 @@ import { cn, isSelfMessage } from "@/lib/utils";
 import { MessageBubble } from "@/components/message-bubble";
 import { ConversationMediaDialog } from "@/components/conversation-media-dialog";
 import { FindMyNameDialog, unlinkedAddresses } from "@/components/find-my-name-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 
 function isReactionNoise(content: string | null | undefined): boolean {
   if (!content) return false;
@@ -101,6 +102,8 @@ export function ConversationThreadPane({
   const [sentAt, setSentAt] = useState(format(new Date(), "yyyy-MM-dd'T'HH:mm"));
   const [uploadedPhotos, setUploadedPhotos] = useState<Array<{ id: string; location: string }>>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [confirmDeleteConversation, setConfirmDeleteConversation] = useState(false);
+  const [messageIdToDelete, setMessageIdToDelete] = useState<string | null>(null);
 
   // Pagination: grow the window (newest N messages); server returns newest-first
   const [pageCount, setPageCount] = useState(1);

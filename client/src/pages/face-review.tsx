@@ -5,28 +5,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearch, Link } from "wouter";
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, UserX, Settings, SkipForward, Wand2, MoreVertical, ScanFace, RefreshCw, Loader2, Ban, Users, EyeOff, CheckCheck, Hexagon } from "lucide-react";
+import { UserX, Settings, Wand2, Users, EyeOff, CheckCheck, Hexagon } from "lucide-react";
 import { useBannedActionToggle } from "@/components/banned-action-toggle";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ToastAction } from "@/components/ui/toast";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import { getInitials, cn } from "@/lib/utils";
 import { popConfetti } from "@/lib/confetti";
 import { withImageSize } from "@shared/image-size";
-import { FaceBoxOverlay, type OverlayFace } from "@/components/face-box-overlay";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useNoFaceToggle } from "@/components/no-face-account";
 import {
-  FaceIdentifyChips, placedIdsOf, serverError,
-  type FaceReviewFace, type FaceReviewKind, type FaceReviewSuggestion,
+  placedIdsOf, serverError,
+  type FaceReviewFace, type FaceReviewKind,
 } from "@/components/face-identify-chips";
 import { FaceClustersTab } from "@/components/face-clusters-tab";
 import { FaceVerifyTab } from "@/components/face-verify-tab";
 import { FaceHoneypotTab } from "@/components/face-honeypot-tab";
+import { FaceOverlayPane } from "@/components/face-review/face-overlay-pane";
+import { FaceReviewSidebar } from "@/components/face-review/face-review-sidebar";
+import type { FaceReviewItem, Rescan } from "@/components/face-review/types";
 import type { ImageTask } from "@shared/schema";
 
 const KINDS: FaceReviewKind[] = ["story", "profile", "post", "message"];
@@ -40,24 +39,6 @@ const faceState = (f: FaceReviewFace): FaceState => ({ identified: f.identified,
 /** An optimistic queue edit: the faces' states before it, to restore if the server refuses it. */
 type Optimistic = { photoId: string; key: unknown[]; before: Map<string, FaceState>; states: Map<string, Partial<FaceState>> };
 
-type FaceReviewItem = {
-  photoId: string;
-  imageUrl: string;
-  width: number | null;
-  height: number | null;
-  kind: FaceReviewKind;
-  postId?: string;
-  slide?: number;
-  messageId?: string;
-  conversationId?: string;
-  postedAt?: string;
-  caption?: string;
-  account: { id: string; username: string; imageUrl: string | null; ownerId: string | null; ownerName: string | null; noFace: boolean } | null;
-  faces: FaceReviewFace[];
-  suggestions: FaceReviewSuggestion[];
-  profileLinkReason?: string;
-};
-
 type FaceReviewPage = { items: FaceReviewItem[]; nextCursor: string | null };
 
 type AutoRecognitionSettings = {
@@ -66,13 +47,6 @@ type AutoRecognitionSettings = {
   story: { face: boolean; ocr: boolean; transcribe: boolean };
   message: { face: boolean };
 };
-
-function contextLine(item: FaceReviewItem): string {
-  if (item.kind === "story") return "Story";
-  if (item.kind === "post") return item.slide !== undefined ? `Slide ${item.slide + 1}` : "Post";
-  if (item.kind === "message") return item.caption ? `Conversation: ${item.caption}` : "Message";
-  return "Profile image";
-}
 
 /** Photos around the current one whose images are warmed in the browser cache (previous, next two). */
 const PRELOAD_OFFSETS = [1, 2, -1];
@@ -84,38 +58,6 @@ function reviewImageUrls(item: FaceReviewItem): string[] {
     ...(item.account?.imageUrl ? [withImageSize(item.account.imageUrl, 64)] : []),
     ...item.faces.flatMap((f) => [withImageSize(f.cropUrl, 128), ...f.lookAlikes.map((la) => withImageSize(la.cropUrl, 64))]),
   ];
-}
-
-/** A face re-scan task; `settled` is set once its outcome has been applied to the page. */
-type Rescan = { taskId: string; settled?: "completed" | "failed" };
-
-const RESCAN_LABEL: Record<string, string> = { pending: "Queued", in_progress: "Scanning…", completed: "Done", failed: "Failed", cancelled: "Failed" };
-
-/**
- * Follows one re-scan task (the global task SSE keeps ["/api/image-tasks", …] fresh), reports
- * its finish once, and shows its status chip while its photo is on screen.
- */
-function RescanStatus({ rescan, visible, onSettled }: { rescan: Rescan; visible: boolean; onSettled: (task: ImageTask) => void }) {
-  const { data: task } = useQuery<ImageTask>({ queryKey: ["/api/image-tasks", rescan.taskId], enabled: !rescan.settled });
-  const finished = task && ["completed", "failed", "cancelled"].includes(task.status);
-  useEffect(() => {
-    if (finished && !rescan.settled) onSettled(task);
-  }, [finished]);
-
-  if (!visible) return null;
-  const status = rescan.settled ?? task?.status ?? "pending";
-  const failed = status === "failed" || status === "cancelled";
-  return (
-    <Badge
-      variant={failed ? "destructive" : "secondary"}
-      className="shrink-0 gap-1"
-      title={failed ? task?.result ?? undefined : undefined}
-      data-testid="badge-rescan-status"
-    >
-      {status === "in_progress" && <Loader2 className="h-3 w-3 animate-spin" />}
-      {RESCAN_LABEL[status] ?? status}
-    </Badge>
-  );
 }
 
 export default function FaceReviewPage() {
@@ -659,198 +601,60 @@ export default function FaceReviewPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-[1fr_360px] gap-6">
-          <div className="space-y-3">
-            <div className="flex justify-center">
-              <FaceBoxOverlay
-                src={withImageSize(item.imageUrl, 1080)}
-                width={item.width}
-                height={item.height}
-                onFaceClick={(key) => {
-                  // On a profile picture with several faces, clicking a box picks the account's face.
-                  const face = item.faces.find((f) => f.faceUuid === key);
-                  if (item.kind === "profile" && !dismissedFilter && !profileAccountPlaced && face && !face.identified && !face.dismissed) assignProfileAccount(key);
-                  else setFocusedFace(key);
-                }}
-                className="border rounded-md bg-muted"
-                imgClassName="max-h-[calc(100vh-16rem)] w-auto rounded-md"
-                faces={item.faces.map((f): OverlayFace => ({
-                  key: f.faceUuid,
-                  box: f.box,
-                  color: f.color,
-                  label: f.identified ? f.identified.label : String(f.number),
-                  variant: f.dismissed ? "muted" : f.identified ? "solid" : "dashed",
-                  autoScore: f.autoMatchScore,
-                }))}
-                onRemove={(key) => {
-                  const face = item.faces.find((f) => f.faceUuid === key);
-                  if (face?.identified) unassignMutation.mutate({ photoId: item.photoId, face });
-                }}
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <Button variant="outline" size="sm" onClick={() => setIndex((i) => Math.max(i - 1, 0))} disabled={index === 0} data-testid="button-back">
-                <ChevronLeft className="h-4 w-4 mr-1" /> Back
-              </Button>
-              <span className="text-xs text-muted-foreground">{index + 1} of {items.length}{queueQuery.hasNextPage ? "+" : ""}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleNext}
-                disabled={!canGoNext || queueQuery.isFetchingNextPage}
-                data-testid="button-next"
-              >
-                {queueQuery.isFetchingNextPage ? "Loading…" : "Next"} <ChevronRight className="h-4 w-4 ml-1" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-4 md:max-h-[calc(100vh-13rem)]">
-            {!dismissedFilter && actionableFaces.length > 0 && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full"
-                onClick={() => dismissMutation.mutate({ photoId: item.photoId, faceUuids: actionableFaces.map((f) => f.faceUuid) })}
-                data-testid="button-dismiss-all"
-              >
-                <SkipForward className="h-4 w-4 mr-1.5" /> Skip all ({actionableFaces.length}) <kbd className="ml-1.5 text-[10px] opacity-60">Space</kbd>
-              </Button>
-            )}
-
-            <div className="flex items-center gap-2">
-              {item.account && (
-                <>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-8 w-6 shrink-0" title="Account options" data-testid="button-account-menu">
-                        <MoreVertical className="h-4 w-4" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-64">
-                      <DropdownMenuItem disabled={noFace.isPending} onClick={() => noFace.toggle(item.account!)} data-testid="button-toggle-no-face">
-                        <ScanFace className="h-4 w-4 mr-2" />
-                        {item.account.noFace ? "Match faces to this account again" : "This account doesn't have a face"}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem disabled={bans.isPending} onClick={() => bans.set(item.account!, "facial_scan", true)} data-testid="button-ban-facial-scan">
-                        <Ban className="h-4 w-4 mr-2" />
-                        Don't scan this account's photos for faces
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={rescanMutation.isPending || (!!rescans[item.photoId] && !rescans[item.photoId].settled)}
-                        onClick={() => rescanMutation.mutate(item.photoId)}
-                        data-testid="button-rescan-faces"
-                      >
-                        <RefreshCw className="h-4 w-4 mr-2" />
-                        Re-scan faces in this photo
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Avatar className="h-8 w-8">
-                    {item.account.imageUrl && <AvatarImage src={item.account.imageUrl} alt={item.account.username} />}
-                    <AvatarFallback>{getInitials(item.account.username)}</AvatarFallback>
-                  </Avatar>
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">@{item.account.username}</p>
-                    <p className="text-xs text-muted-foreground truncate">
-                      {contextLine(item)}
-                      {item.postedAt ? ` · ${new Date(item.postedAt).toLocaleDateString()}` : ""}
-                    </p>
-                  </div>
-                </>
-              )}
-              {!item.account && <p className="text-sm text-muted-foreground">{contextLine(item)}</p>}
-              {Object.entries(rescans).map(([photoId, rescan]) => (
-                <RescanStatus key={rescan.taskId} rescan={rescan} visible={photoId === item.photoId} onSettled={(task) => applyRescan(photoId, task)} />
-              ))}
-            </div>
-            {item.caption && item.kind !== "message" && <p className="text-sm text-muted-foreground line-clamp-2 shrink-0">{item.caption}</p>}
-
-            {item.profileLinkReason && <p className="text-xs text-muted-foreground">{item.profileLinkReason}</p>}
-
-            {item.kind === "profile" && item.account && !dismissedFilter && !profileAccountPlaced && actionableFaces.length > 1 && (
-              <p className="text-sm">@{item.account.username} is in this picture. Click their face.</p>
-            )}
-
-            {actionableFaces.length === 0 && (
-              <div className="space-y-2">
-                <p className="text-sm text-muted-foreground">All faces in this photo are resolved.</p>
-                {canGoNext && (
-                  <Button variant="secondary" size="sm" onClick={handleNext} disabled={queueQuery.isFetchingNextPage}>
-                    {queueQuery.isFetchingNextPage ? "Loading…" : "Next photo"} <ChevronRight className="h-4 w-4 ml-1" />
-                  </Button>
-                )}
-                {!canGoNext && items.some((it) => remainingActionable(it)) && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const nextIdx = items.findIndex((it) => remainingActionable(it));
-                      if (nextIdx !== -1) setIndex(nextIdx);
-                    }}
-                  >
-                    Go to next unresolved photo
-                  </Button>
-                )}
-              </div>
-            )}
-
-            <div className="space-y-4 min-h-0 overflow-y-auto p-0.5 pr-1" data-testid="list-faces">
-              {actionableFaces.map((face) => {
-                const isFocused = focusedFace === face.faceUuid;
-
-                return (
-                  <div
-                    key={face.faceUuid}
-                    className={cn("rounded-md border p-3 space-y-2", isFocused && "ring-2 ring-primary")}
-                    onClick={() => setFocusedFace(face.faceUuid)}
-                    data-testid={`row-face-${face.faceUuid}`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <div className="h-9 w-9 rounded overflow-hidden border-2 flex-shrink-0" style={{ borderColor: face.color }}>
-                        <img src={withImageSize(face.cropUrl, 128)} alt="" className="h-full w-full object-cover" />
-                      </div>
-                      <span className="text-xs text-muted-foreground">Face {face.number}</span>
-                      {face.noise && <Badge variant="outline" className="text-[10px]">low quality</Badge>}
-                      {face.cluster && (
-                        <button
-                          type="button"
-                          className="ml-auto text-xs px-2 py-0.5 rounded-full border hover:bg-accent flex items-center gap-1"
-                          onClick={(e) => { e.stopPropagation(); setParam({ tab: null, cluster: face.cluster!.id }); }}
-                          title="Name every face in this cluster at once"
-                          data-testid={`chip-cluster-${face.faceUuid}`}
-                        >
-                          <Users className="h-3 w-3" /> in a cluster of {face.cluster.size}
-                        </button>
-                      )}
-                    </div>
-
-                    {item.kind === "profile" && item.account && !dismissedFilter && !profileAccountPlaced && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="w-full justify-start"
-                        onClick={(e) => { e.stopPropagation(); assignProfileAccount(face.faceUuid); }}
-                        data-testid={`button-this-is-account-${face.faceUuid}`}
-                      >
-                        {actionableFaces.length === 1 ? `Yes, this is @${item.account.username}` : `This one is @${item.account.username}`}
-                      </Button>
-                    )}
-
-                    <FaceIdentifyChips
-                      face={face}
-                      kind={item.kind}
-                      suggestions={item.suggestions}
-                      placedIds={placedIds}
-                      onAssign={(target, label) => assignMutation.mutate({ photoId: item.photoId, faceUuid: face.faceUuid, label, ...target })}
-                      onSkip={() => dismissMutation.mutate({ photoId: item.photoId, faceUuids: [face.faceUuid] })}
-                      onUnskip={() => undismissMutation.mutate({ photoId: item.photoId, faceUuids: [face.faceUuid] })}
-                      onHoneypot={() => honeypotMutation.mutate({ photoId: item.photoId, faceUuids: [face.faceUuid] })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <FaceOverlayPane
+            item={item}
+            index={index}
+            totalLoaded={items.length}
+            hasNextPage={queueQuery.hasNextPage}
+            isFetchingNextPage={queueQuery.isFetchingNextPage}
+            canGoNext={canGoNext}
+            dismissedFilter={dismissedFilter}
+            profileAccountPlaced={profileAccountPlaced}
+            onAssignProfileAccount={assignProfileAccount}
+            onFocusFace={setFocusedFace}
+            onUnassignFace={(face) => unassignMutation.mutate({ photoId: item.photoId, face })}
+            onPrev={() => setIndex((i) => Math.max(i - 1, 0))}
+            onNext={handleNext}
+          />
+          <FaceReviewSidebar
+            item={item}
+            actionableFaces={actionableFaces}
+            placedIds={placedIds}
+            focusedFace={focusedFace}
+            dismissedFilter={dismissedFilter}
+            profileAccountPlaced={profileAccountPlaced}
+            canGoNext={canGoNext}
+            isFetchingNextPage={queueQuery.isFetchingNextPage}
+            hasEarlierUnresolved={items.some((it) => remainingActionable(it))}
+            rescans={rescans}
+            isNoFacePending={noFace.isPending}
+            isBanPending={bans.isPending}
+            isRescanPending={rescanMutation.isPending}
+            onToggleNoFace={(account) => noFace.toggle(account)}
+            onBanFacialScan={(account) => bans.set(account, "facial_scan", true)}
+            onRescan={(photoId) => rescanMutation.mutate(photoId)}
+            onRescanSettled={applyRescan}
+            onFocusFace={setFocusedFace}
+            onOpenCluster={(clusterId) => setParam({ tab: null, cluster: clusterId })}
+            onAssignProfileAccount={assignProfileAccount}
+            onAssignFace={(faceUuid, target, label) =>
+              assignMutation.mutate({ photoId: item.photoId, faceUuid, label, ...target })
+            }
+            onSkipFaces={(faceUuids) =>
+              dismissMutation.mutate({ photoId: item.photoId, faceUuids })
+            }
+            onUnskipFace={(faceUuid) =>
+              undismissMutation.mutate({ photoId: item.photoId, faceUuids: [faceUuid] })
+            }
+            onHoneypotFace={(faceUuid) =>
+              honeypotMutation.mutate({ photoId: item.photoId, faceUuids: [faceUuid] })
+            }
+            onNext={handleNext}
+            onGoToNextUnresolved={() => {
+              const nextIdx = items.findIndex((it) => remainingActionable(it));
+              if (nextIdx !== -1) setIndex(nextIdx);
+            }}
+          />
         </div>
       )}
       {noFace.dialog}

@@ -1,10 +1,7 @@
 import { Link, useLocation } from "wouter";
-import type { ComponentProps } from "react";
 import { Users, AtSign, CalendarDays, Menu, type LucideIcon } from "lucide-react";
 import { useSidebar } from "@/components/ui/sidebar";
 import { UniversalAddButton } from "@/components/universal-add-button";
-
-type AddHandlers = Omit<ComponentProps<typeof UniversalAddButton>, "className" | "iconClassName" | "side" | "align" | "testId">;
 
 function NavTab({ href, label, icon: Icon, active }: { href: string; label: string; icon: LucideIcon; active: boolean }) {
   return (
@@ -20,7 +17,7 @@ function NavTab({ href, label, icon: Icon, active }: { href: string; label: stri
 }
 
 /** Mobile-only bottom bar: main sections, the universal add menu, and "More" to open the sidebar. */
-export function MobileBottomNav(addHandlers: AddHandlers) {
+export function MobileBottomNav() {
   const [location] = useLocation();
   const { setOpenMobile } = useSidebar();
 
@@ -37,7 +34,6 @@ export function MobileBottomNav(addHandlers: AddHandlers) {
         <NavTab href="/social-accounts" label="Accounts" icon={AtSign} active={isActive("/social-accounts")} />
         <div className="flex flex-1 justify-center">
           <UniversalAddButton
-            {...addHandlers}
             className="h-11 w-11"
             iconClassName="h-6 w-6"
             side="top"

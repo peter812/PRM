@@ -7,6 +7,7 @@ import { Check, CheckCheck, Loader2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { cn } from "@/lib/utils";
 import { withImageSize } from "@shared/image-size";
 
@@ -39,7 +40,7 @@ export function FaceHoneypotTab() {
     },
   });
   const onSettled = () => queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith("/api/face-review") });
-  const onError = (err: Error) => toast({ title: "That didn't work", description: err.message.replace(/^\d+: /, ""), variant: "destructive" });
+  const onError = (err: Error) => toast({ title: "That didn't work", description: getApiErrorMessage(err), variant: "destructive" });
   const plural = (n: number) => `${n} face${n === 1 ? "" : "s"}`;
   const release = useMutation({
     mutationFn: async (faceIds: string[]) => (await apiRequest("POST", "/api/face-review/honeypot/release", { faceIds })).json() as Promise<{ released: number }>,

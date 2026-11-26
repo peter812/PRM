@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Hexagon, Search, SkipForward } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { withImageSize } from "@shared/image-size";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { IdentitySearch, type IdentityTarget } from "@/components/identity-search";
 
 export type FaceReviewKind = "story" | "profile" | "post" | "message";
@@ -64,12 +65,7 @@ export function suggestionLabel(kind: FaceReviewKind, s: FaceReviewSuggestion): 
 
 /** apiRequest's "409: {"error":"…"}" as just the server's message. */
 export function serverError(err: Error): string {
-  const body = err.message.replace(/^\d+:\s*/, "");
-  try {
-    return JSON.parse(body).error ?? body;
-  } catch {
-    return body;
-  }
+  return getApiErrorMessage(err);
 }
 
 /** Identities already on a face in the photo: still pickable (one person can appear twice), listed last and marked. */

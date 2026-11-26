@@ -15,6 +15,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SocialAccountRow } from "@/components/social-account-row";
+import { formatDateTime } from "@/lib/format";
 import { Link } from "wouter";
 import type { HistoryAccountList, HistoryPostList, SocialAccountHistoryDetail } from "@shared/schema";
 import { withImageSize } from "@shared/image-size";
@@ -30,15 +31,6 @@ export interface CurrentProfileValues {
 }
 
 const LIST_PAGE = 100;
-
-const formatDateTime = (value: Date | string) =>
-  new Date(value).toLocaleString([], {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 export function SocialAccountHistoryModal({
   entryId,

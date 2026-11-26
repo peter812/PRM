@@ -10,6 +10,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { SocialAccountDialog } from "@/components/social-account-dialog";
 import { PersonDialog } from "@/components/person-dialog";
 import { getInitials } from "@/lib/utils";
+import { normalizeHandle } from "@/lib/instagram";
 import { withImageSize } from "@shared/image-size";
 import type { Person, SocialAccount } from "@shared/schema";
 
@@ -160,7 +161,7 @@ export function IdentitySearch({ onPick, onCancel, placedIds, placedLabel = " (a
       <SocialAccountDialog
         open={createFor === "account"}
         onOpenChange={(open) => !open && setCreateFor(null)}
-        initialUsername={debounced.replace(/^@/, "")}
+        initialUsername={normalizeHandle(debounced)}
         queueTrackingByDefault={false}
         onAccountCreated={(a) => onPick({ socialAccountId: a.id }, `@${a.username}`)}
       />

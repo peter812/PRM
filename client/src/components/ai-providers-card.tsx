@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EXTERNAL_WARNING, ExternalBadge, apiErrorMessage, useAiProviders, type AiProviderDto } from "@/components/provider-model-picker";
 
 const KIND_LABELS = { ollama: "Ollama", openai: "OpenAI-compatible" } as const;
@@ -47,6 +48,7 @@ export function AiProvidersCard() {
   const { data: providers = [], isLoading } = useAiProviders();
   const [form, setForm] = useState<Form | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [providerToDelete, setProviderToDelete] = useState<AiProviderDto | null>(null);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["/api/ai/providers"] });
   const onError = (error: Error) => toast({ title: "Failed", description: apiErrorMessage(error), variant: "destructive" });
@@ -139,7 +141,7 @@ export function AiProvidersCard() {
             </Button>
             <Button
               size="icon" variant="ghost" className="h-7 w-7 text-destructive" title="Delete"
-              onClick={() => { if (confirm(`Delete ${p.name}?`)) deleteMutation.mutate(p.id); }}
+              onClick={() => setProviderToDelete(p)}
               data-testid={`button-delete-provider-${p.id}`}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -244,6 +246,22 @@ export function AiProvidersCard() {
           </DialogContent>
         )}
       </Dialog>
+
+      <ConfirmDialog
+        open={!!providerToDelete}
+        onOpenChange={(open) => !open && setProviderToDelete(null)}
+        title="Delete Provider"
+        description={`Delete ${providerToDelete?.name}?`}
+        confirmLabel="Delete"
+        variant="destructive"
+        isPending={deleteMutation.isPending}
+        onConfirm={() => {
+          if (providerToDelete) {
+            deleteMutation.mutate(providerToDelete.id);
+            setProviderToDelete(null);
+          }
+        }}
+      />
     </Card>
   );
 }

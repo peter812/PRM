@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { cn } from "@/lib/utils";
 
 export type AiProviderDto = {
@@ -32,8 +33,7 @@ export function useAiProviders() {
 
 /** apiRequest errors look like `409: {"error":"..."}` — pull out the message. */
 export function apiErrorMessage(e: Error): string {
-  const body = e.message.replace(/^\d+:\s*/, "");
-  try { return JSON.parse(body).error ?? body; } catch { return body; }
+  return getApiErrorMessage(e);
 }
 
 export const EXTERNAL_WARNING = "This provider is outside your network. Prompts, notes, and images sent to it leave your machine.";

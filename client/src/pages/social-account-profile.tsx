@@ -23,6 +23,7 @@ import { TRACKING_KIND_LABEL, type TrackingKind } from "@shared/interest-level";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
 import {
   requestExtraction,
   ExtensionUnavailableError,
@@ -245,7 +246,7 @@ export default function SocialAccountProfile() {
   const queueTracking = useMutation({
     mutationFn: (kind: TrackingKind) => apiRequest("POST", `/api/social-accounts/${account!.id}/tracking-jobs`, { kind }),
     onSuccess: (_r, kind) => {
-      queryClient.invalidateQueries({ queryKey: [`/api/social-accounts/${account!.id}/tracking-jobs`] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.socialAccounts.trackingJobs(account!.id) });
       toast({ title: "Queued", description: `${TRACKING_KIND_LABEL[kind]} was sent to PRM Stories.` });
     },
     onError: (e: Error) => toast({ title: "Not queued", description: e.message, variant: "destructive" }),
@@ -420,7 +421,7 @@ export default function SocialAccountProfile() {
   const stories = storyPosts ?? [];
 
   // Tracking jobs query to detect when a posts check is queued or running
-  const jobsKey = [`/api/social-accounts/${accountId}/tracking-jobs`];
+  const jobsKey = queryKeys.socialAccounts.trackingJobs(accountId || "");
   const { data: trackingJobs } = useQuery<TrackingJob[]>({
     queryKey: jobsKey,
     enabled: !!accountId && (activeTab === "account" || activeTab === "posts" || activeTab === "stories" || activeTab === "tagged"),

@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { apiErrorMessage } from "@/components/provider-model-picker";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -25,10 +26,12 @@ export function PromptDialog({ prompt, onClose }: { prompt: PromptEntry | null; 
   const { toast } = useToast();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   useEffect(() => {
     setEditing(false);
     setDraft(prompt?.value ?? "");
+    setConfirmDiscardOpen(false);
   }, [prompt?.key]);
 
   const dirty = editing && draft !== prompt?.value;
@@ -49,7 +52,10 @@ export function PromptDialog({ prompt, onClose }: { prompt: PromptEntry | null; 
 
   const handleOpenChange = (open: boolean) => {
     if (open) return;
-    if (dirty && !window.confirm("Discard your unsaved changes to this prompt?")) return;
+    if (dirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
     onClose();
   };
 
@@ -138,6 +144,19 @@ export function PromptDialog({ prompt, onClose }: { prompt: PromptEntry | null; 
           </>
         )}
       </DialogContent>
+
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        onOpenChange={setConfirmDiscardOpen}
+        title="Discard Unsaved Changes?"
+        description="Discard your unsaved changes to this prompt?"
+        confirmLabel="Discard"
+        variant="destructive"
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          onClose();
+        }}
+      />
     </Dialog>
   );
 }

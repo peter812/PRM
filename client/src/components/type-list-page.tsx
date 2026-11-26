@@ -11,16 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -574,30 +565,20 @@ export default function TypeListPage<T extends TypeEntity>({
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={!!typeToDelete} onOpenChange={(open) => !open && setTypeToDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete {title.replace(/s$/, "")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete &quot;{typeToDelete?.name}&quot;? {deleteWarning}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (typeToDelete) {
-                  deleteMutation.mutate(typeToDelete.id);
-                }
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              data-testid="button-confirm-delete"
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={!!typeToDelete}
+        onOpenChange={(open) => !open && setTypeToDelete(null)}
+        title={`Delete ${title.replace(/s$/, "")}`}
+        description={`Are you sure you want to delete "${typeToDelete?.name}"? ${deleteWarning}`}
+        confirmLabel="Delete"
+        variant="destructive"
+        isPending={deleteMutation.isPending}
+        onConfirm={() => {
+          if (typeToDelete) {
+            deleteMutation.mutate(typeToDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }

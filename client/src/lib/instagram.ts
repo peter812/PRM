@@ -94,3 +94,18 @@ export function postPosters(post: { socialAccountId: string; coauthorAccountIds?
   if (typeof m.author === "string") posters.unshift({ id: post.socialAccountId, username: m.author, primary: true });
   return posters;
 }
+
+/**
+ * Trims whitespace and strips leading `@` characters from an Instagram handle.
+ */
+export function normalizeHandle(handle: string): string {
+  return handle.trim().replace(/^@+/, "");
+}
+
+/**
+ * Builds the canonical Instagram profile URL for a username or handle.
+ */
+export function instagramProfileUrl(username: string): string {
+  return `https://www.instagram.com/${encodeURIComponent(normalizeHandle(username))}/`;
+}
+

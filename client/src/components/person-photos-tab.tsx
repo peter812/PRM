@@ -21,8 +21,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  ChevronLeft,
-  ChevronRight,
   Loader2,
   AlertCircle,
   KeyRound,
@@ -32,6 +30,8 @@ import {
   User,
 } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { downloadUrl } from "@/lib/download";
+import { PaginationBar } from "@/components/pagination-bar";
 import { useToast } from "@/hooks/use-toast";
 import { Link, useLocation } from "wouter";
 import type { HighlightWithStints, SocialAccountPost } from "@shared/schema";
@@ -208,12 +208,7 @@ function PhotoModal({
 
   const handleDownload = useCallback(() => {
     if (!image) return;
-    const a = document.createElement("a");
-    a.href = image.image_url;
-    a.download = `photo-${image.image_uuid}.jpg`;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.click();
+    downloadUrl(image.image_url, `photo-${image.image_uuid}.jpg`, { newTab: true });
   }, [image]);
 
   const handleImgLoad = useCallback(() => {
@@ -619,29 +614,12 @@ export function PersonPhotosTab({ personId }: { personId: string }) {
         ))}
       </div>
 
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-3 pt-2" data-testid="pagination-person-photos">
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page <= 1}
-            data-testid="button-prev-page-person-photos"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <span className="text-sm text-muted-foreground">Page {page} of {totalPages}</span>
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={page >= totalPages}
-            data-testid="button-next-page-person-photos"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        </div>
-      )}
+      <PaginationBar
+        page={page}
+        totalPages={totalPages}
+        onPageChange={setPage}
+        className="justify-center pt-2"
+      />
 
       {dialogs}
     </div>

@@ -39,7 +39,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { downloadUrl } from "@/lib/download";
+import { formatDateTime } from "@/lib/format";
 import { formatBytes } from "@/lib/utils";
+import { SearchInput } from "@/components/search-input";
 import {
   Database,
   Download,
@@ -48,7 +51,6 @@ import {
   RotateCcw,
   Upload,
   Plus,
-  Search,
   CheckCircle2,
   TriangleAlert,
   Loader2,
@@ -108,21 +110,6 @@ interface TaskStatus {
   progress: number;
   progressMessage: string | null;
   result: string | null;
-}
-
-function formatDate(dateStr: string): string {
-  try {
-    const d = new Date(dateStr);
-    return d.toLocaleString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return dateStr;
-  }
 }
 
 export default function BackupsPage() {
@@ -268,14 +255,7 @@ export default function BackupsPage() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("file", file);
-      const res = await fetch("/api/backups/upload", {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) {
-        const errorData = await res.json();
-        throw new Error(errorData.error || "Failed to upload backup file");
-      }
+      const res = await apiRequest("POST", "/api/backups/upload", formData);
       return res.json();
     },
     onSuccess: (data) => {
@@ -383,12 +363,7 @@ export default function BackupsPage() {
   };
 
   const handleDownload = (filename: string) => {
-    const link = document.createElement("a");
-    link.href = `/api/backups/${encodeURIComponent(filename)}/download`;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadUrl(`/api/backups/${encodeURIComponent(filename)}/download`, filename);
   };
 
   const filteredBackups = backups.filter((b) =>
@@ -518,9 +493,9 @@ export default function BackupsPage() {
                 </CardTitle>
                 <CardDescription>
                   {schedule.enabled && schedule.nextRunAt
-                    ? `Next backup: ${formatDate(schedule.nextRunAt)}`
+                    ? `Next backup: ${formatDateTime(schedule.nextRunAt)}`
                     : "Automatic backups are off"}
-                  {schedule.lastRunAt && ` · Last: ${formatDate(schedule.lastRunAt)}`}
+                  {schedule.lastRunAt && ` · Last: ${formatDateTime(schedule.lastRunAt)}`}
                 </CardDescription>
               </div>
               <Switch
@@ -631,15 +606,13 @@ export default function BackupsPage() {
             </div>
 
             {backups.length > 0 && (
-              <div className="relative w-full sm:w-64">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Filter backups…"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 h-9 text-sm"
-                />
-              </div>
+              <SearchInput
+                placeholder="Filter backups…"
+                value={searchTerm}
+                onChange={setSearchTerm}
+                containerClassName="w-full sm:w-64"
+                className="h-9 text-sm"
+              />
             )}
           </div>
         </CardHeader>
@@ -692,7 +665,7 @@ export default function BackupsPage() {
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1">
                         <Clock className="h-3 w-3" />
-                        {formatDate(item.modifiedAt)}
+                        {formatDateTime(item.modifiedAt)}
                       </span>
                       <span>•</span>
                       <span>{formatBytes(item.size)}</span>

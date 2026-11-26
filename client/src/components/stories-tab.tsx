@@ -7,9 +7,11 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
 import { useToast } from "@/hooks/use-toast";
 import { useWindowedItems } from "@/hooks/use-windowed-items";
 import { safeJsonParse } from "@/lib/utils";
+import { instagramProfileUrl } from "@/lib/instagram";
 import { HIGHLIGHT_PALETTE } from "@shared/constants";
 import type { HighlightWithStints, SocialAccountPost, StorySeenBy, TrackingJob } from "@shared/schema";
 import { withImageSize } from "@shared/image-size";
@@ -112,7 +114,7 @@ export function SeenBy({ seenBy }: { seenBy: StorySeenBy | null }) {
             {viewers.map((v) => (
               <li key={v.pk}>
                 <span className="inline-flex items-center gap-1.5">
-                  <a href={`https://www.instagram.com/${v.username}/`} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                  <a href={instagramProfileUrl(v.username)} target="_blank" rel="noreferrer" className="text-primary hover:underline">
                     @{v.username}
                   </a>
                   {v.fullName && <span className="text-muted-foreground">{v.fullName}</span>}
@@ -150,7 +152,7 @@ export function StoryDialog({ stories, highlights, onClose }: { stories: SocialA
   const image = firstImage(story);
   const mentions = mentionsOf(story);
   const igLink = (username: string) => (
-    <a key={username} href={`https://www.instagram.com/${username}/`} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+    <a key={username} href={instagramProfileUrl(username)} target="_blank" rel="noreferrer" className="text-primary hover:underline">
       @{username}
     </a>
   );
@@ -401,7 +403,7 @@ export function StoriesTab({
 
   // Same key as the profile page, which polls it fast while a job is open.
   const { toast } = useToast();
-  const jobsKey = [`/api/social-accounts/${accountId}/tracking-jobs`];
+  const jobsKey = queryKeys.socialAccounts.trackingJobs(accountId);
   const { data: jobs } = useQuery<TrackingJob[]>({ queryKey: jobsKey });
   const highlightsQueued = !!jobs?.some((j) => j.kind === "highlights" && (j.status === "queued" || j.status === "running"));
   const getHighlights = useMutation({

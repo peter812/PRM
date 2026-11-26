@@ -18,16 +18,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import type { Person } from "@shared/schema";
 import { formatPhoneNumberForDisplay, getTruePeopleSearchUrl } from "@shared/phone-utils";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -939,31 +930,20 @@ export default function PeopleList() {
         )}
       </div>
 
-      <AlertDialog open={!!personToDelete} onOpenChange={(open) => !open && setPersonToDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Person</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete {formatPersonName(personToDelete)}? This will permanently remove this person and all associated notes, interactions, and relationships. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (personToDelete) {
-                  deleteMutation.mutate(personToDelete.id);
-                }
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              disabled={deleteMutation.isPending}
-              data-testid="button-confirm-delete"
-            >
-              {deleteMutation.isPending ? "Deleting..." : "Delete"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={!!personToDelete}
+        onOpenChange={(open) => !open && setPersonToDelete(null)}
+        title="Delete Person"
+        description={`Are you sure you want to delete ${formatPersonName(personToDelete)}? This will permanently remove this person and all associated notes, interactions, and relationships. This action cannot be undone.`}
+        confirmLabel={deleteMutation.isPending ? "Deleting..." : "Delete"}
+        variant="destructive"
+        isPending={deleteMutation.isPending}
+        onConfirm={() => {
+          if (personToDelete) {
+            deleteMutation.mutate(personToDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }

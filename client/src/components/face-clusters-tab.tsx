@@ -13,6 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage, parseApiError } from "@/lib/api-error";
 import { cn } from "@/lib/utils";
 import { withImageSize } from "@shared/image-size";
 import { IdentitySearch, type IdentityTarget } from "@/components/identity-search";
@@ -52,11 +53,12 @@ const invalidateFaceReview = () => queryClient.invalidateQueries({
 function useClusterActions(onDone?: () => void) {
   const { toast } = useToast();
   const onError = (err: Error) => {
-    if (err.message.startsWith("409")) {
+    const parsed = parseApiError(err);
+    if (parsed.status === 409) {
       toast({ title: "This cluster changed", description: "It was reloaded; check it again." });
       invalidateFaceReview();
     } else {
-      toast({ title: "That didn't work", description: err.message.replace(/^\d+: /, ""), variant: "destructive" });
+      toast({ title: "That didn't work", description: parsed.message || "An error occurred", variant: "destructive" });
     }
   };
   const post = (id: string, action: string, body: object) => apiRequest("POST", `/api/face-review/clusters/${encodeURIComponent(id)}/${action}`, body).then((r) => r.json());
@@ -135,7 +137,7 @@ export function FaceClustersTab({ clusterId, onOpenCluster, accountId }: { clust
       toast({ title: `Found ${r.clusters} clusters covering ${r.clustered} faces` });
       invalidateFaceReview();
     },
-    onError: (err: Error) => toast({ title: "Clustering failed", description: err.message.replace(/^\d+: /, ""), variant: "destructive" }),
+    onError: (err: Error) => toast({ title: "Clustering failed", description: getApiErrorMessage(err), variant: "destructive" }),
   });
 
   return (

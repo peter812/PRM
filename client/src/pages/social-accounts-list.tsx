@@ -26,19 +26,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { InterestLevelBadge, InterestLevelSelect } from "@/components/interest-level-badge";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useDebounce } from "@/hooks/use-debounce";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
 import { cn, getInitials, isValidHexColor } from "@/lib/utils";
 import { SocialPlatformIcon } from "@/components/social-platform-icon";
 import { INSTAGRAM_TYPE_ID } from "@shared/constants";
@@ -98,7 +90,7 @@ function StarToggle({ account }: { account: SocialAccountWithCurrentProfile }) {
       await queryClient.cancelQueries({ queryKey: ["/api/social-accounts/paginated"] });
       setStarred(isStarred);
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/social-accounts", account.id] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.socialAccounts.detail(account.id) }),
     onError: (_err, isStarred) => {
       setStarred(!isStarred);
       toast({ title: "Error", description: "Failed to update star", variant: "destructive" });
@@ -182,7 +174,13 @@ export default function SocialAccountsList() {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery<SocialAccountWithCurrentProfile[]>({
-    queryKey: ["/api/social-accounts/paginated", { search: debouncedSearch, typeId: selectedTypeId, followsYou: showFollowsYou, interestLevel, starredOnly }],
+    queryKey: queryKeys.socialAccounts.paginated({
+      search: debouncedSearch,
+      typeId: selectedTypeId,
+      followsYou: showFollowsYou,
+      interestLevel,
+      starredOnly,
+    }),
     queryFn: async ({ pageParam = 0 }) => {
       const params = new URLSearchParams();
       params.set("offset", String(pageParam));
@@ -1057,31 +1055,20 @@ export default function SocialAccountsList() {
       )}
 
 
-      <AlertDialog open={!!accountToDelete} onOpenChange={(open) => !open && setAccountToDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Social Account</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete {accountToDelete?.username}? This will permanently remove this account and unlink it from any associated people. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (accountToDelete) {
-                  deleteMutation.mutate(accountToDelete.id);
-                }
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              disabled={deleteMutation.isPending}
-              data-testid="button-confirm-delete"
-            >
-              {deleteMutation.isPending ? "Deleting..." : "Delete"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={!!accountToDelete}
+        onOpenChange={(open) => !open && setAccountToDelete(null)}
+        title="Delete Social Account"
+        description={`Are you sure you want to delete ${accountToDelete?.username}? This will permanently remove this account and unlink it from any associated people. This action cannot be undone.`}
+        confirmLabel={deleteMutation.isPending ? "Deleting..." : "Delete"}
+        variant="destructive"
+        isPending={deleteMutation.isPending}
+        onConfirm={() => {
+          if (accountToDelete) {
+            deleteMutation.mutate(accountToDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }

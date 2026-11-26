@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Loader2, Trash2, ChevronLeft, ChevronRight, Image as ImageIcon, ExternalLink, RefreshCw } from "lucide-react";
 import { format } from "date-fns";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { formatDurationMs } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import type { ImageTask, ImageTaskGroup } from "@shared/schema";
 import { imageDetailHref } from "@/lib/image-link";
@@ -63,15 +64,6 @@ const TYPE_LABELS: Record<string, string> = {
   analyze_img_llm: "Analyze LLM",
   convert_img: "Convert Image",
 };
-
-function formatDuration(ms: number): string {
-  if (ms < 0) ms = 0;
-  const totalSeconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
 
 export function ImageTaskGroupModal({ groupId, open, onOpenChange }: ImageTaskGroupModalProps) {
   const { toast } = useToast();
@@ -319,7 +311,7 @@ export function ImageTaskGroupModal({ groupId, open, onOpenChange }: ImageTaskGr
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                         {task.startedAt && task.completedAt
-                          ? formatDuration(new Date(task.completedAt).getTime() - new Date(task.startedAt).getTime())
+                          ? formatDurationMs(new Date(task.completedAt).getTime() - new Date(task.startedAt).getTime())
                           : task.status === "in_progress"
                           ? "Running…"
                           : "—"}

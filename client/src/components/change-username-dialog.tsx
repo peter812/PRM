@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { normalizeHandle } from "@/lib/instagram";
 import type { SocialAccountWithCurrentProfile, SocialAccountType } from "@shared/schema";
 
 interface ChangeUsernameDialogProps {
@@ -29,11 +30,11 @@ export function computeDerivedUrl(
   newUsername: string,
   platformName?: string | null,
 ): string {
-  const cleanNew = newUsername.trim().replace(/^@/, "");
+  const cleanNew = normalizeHandle(newUsername);
   if (!cleanNew) return existingUrl || "";
 
   if (existingUrl && oldUsername) {
-    const cleanOld = oldUsername.trim().replace(/^@/, "");
+    const cleanOld = normalizeHandle(oldUsername);
     if (cleanOld) {
       const escaped = cleanOld.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
       const regex = new RegExp(`(/)${escaped}(/?|\\?|#|$)`, "i");
@@ -103,7 +104,7 @@ export function ChangeUsernameDialog({
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const cleanUsername = username.trim().replace(/^@/, "");
+      const cleanUsername = normalizeHandle(username);
       return await apiRequest("PATCH", `/api/social-accounts/${account.id}`, {
         username: cleanUsername,
         nickname: displayName.trim() || null,
@@ -116,7 +117,7 @@ export function ChangeUsernameDialog({
       queryClient.invalidateQueries({ queryKey: ["/api/social-accounts/paginated"] });
       toast({
         title: "Username Updated",
-        description: `Successfully updated to @${username.trim().replace(/^@/, "")}. Change recorded in history.`,
+        description: `Successfully updated to @${normalizeHandle(username)}. Change recorded in history.`,
       });
       onOpenChange(false);
     },
@@ -129,7 +130,7 @@ export function ChangeUsernameDialog({
     },
   });
 
-  const cleanUsername = username.trim().replace(/^@/, "");
+  const cleanUsername = normalizeHandle(username);
   const hasChanges =
     cleanUsername !== account.username ||
     displayName.trim() !== currentDisplayName.trim() ||
@@ -166,7 +167,7 @@ export function ChangeUsernameDialog({
               <span className="absolute left-3 text-muted-foreground text-sm font-mono select-none">@</span>
               <Input
                 id="input-change-username"
-                value={username.replace(/^@/, "")}
+                value={normalizeHandle(username)}
                 onChange={(e) => handleUsernameChange(e.target.value)}
                 placeholder="username"
                 className="pl-7"

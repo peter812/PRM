@@ -6,7 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useMutation } from "@tanstack/react-query";
 import { Link, useLocation, useSearch } from "wouter";
 import {
-  Search,
   Loader2,
   Users,
   ImageOff,
@@ -28,8 +27,9 @@ import {
 } from "lucide-react";
 import { withImageSize } from "@shared/image-size";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { useToast } from "@/hooks/use-toast";
-import { Input } from "@/components/ui/input";
+import { SearchInput } from "@/components/search-input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -233,16 +233,14 @@ export default function FacesPage() {
             {totalFaces.toLocaleString()} total
           </span>
         )}
-        <div className="relative flex-1 min-w-[160px] max-w-sm">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name or username…"
-            className="pl-8 h-8"
-            data-testid="input-search-faces"
-          />
-        </div>
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search name or username…"
+          containerClassName="flex-1 min-w-[160px] max-w-sm"
+          className="h-8"
+          data-testid="input-search-faces"
+        />
         <Button
           variant="outline"
           size="sm"
@@ -403,7 +401,7 @@ function IdentityDialog({
       toast({ title: "Face removed from group" });
     },
     onError: (err: Error) => {
-      toast({ title: "Failed to remove face", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to remove face", description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
 
@@ -418,7 +416,7 @@ function IdentityDialog({
       onClose();
     },
     onError: (err: Error) => {
-      toast({ title: "Failed to unassociate faces", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to unassociate faces", description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
 
@@ -664,8 +662,7 @@ function MergeDialog({
       onClose();
     },
     onError: (err: Error) => {
-      const message = err.message.replace(/^\d+:\s*/, "");
-      toast({ title: "Merge failed", description: message, variant: "destructive" });
+      toast({ title: "Merge failed", description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
 
@@ -677,17 +674,13 @@ function MergeDialog({
         <DialogHeader>
           <DialogTitle>Merge with…</DialogTitle>
         </DialogHeader>
-        <div className="relative">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name or username…"
-            className="pl-8"
-            autoFocus
-            data-testid="input-merge-search"
-          />
-        </div>
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search name or username…"
+          autoFocus
+          data-testid="input-merge-search"
+        />
         <div className="max-h-80 overflow-y-auto space-y-1">
           {isLoading && (
             <div className="flex items-center justify-center py-6">
@@ -796,8 +789,7 @@ function LikelySameDialog({
       toast({ title: "Faces merged successfully" });
     },
     onError: (err: Error) => {
-      const message = err.message.replace(/^\d+:\s*/, "");
-      toast({ title: "Merge failed", description: message, variant: "destructive" });
+      toast({ title: "Merge failed", description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
 
@@ -810,7 +802,7 @@ function LikelySameDialog({
       toast({ title: "Marked as not same" });
     },
     onError: (err: Error) => {
-      toast({ title: "Failed to dismiss pair", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to dismiss pair", description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
 

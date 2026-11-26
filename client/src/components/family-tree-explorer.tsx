@@ -32,6 +32,8 @@ import {
 import { FamilyTreePersonSelector } from "@/components/family-tree-person-selector";
 import { FamilyMemberDialog } from "@/components/family-member-dialog";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
+import { downloadBlob } from "@/lib/download";
 import { useToast } from "@/hooks/use-toast";
 import {
   Avatar,
@@ -681,14 +683,7 @@ export function FamilyTreeExplorer({
       .join("\n");
 
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `family_tree_layout_${selectedPersonId || "export"}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadBlob(blob, `family_tree_layout_${selectedPersonId || "export"}.csv`);
 
     toast({
       title: "Export successful",
@@ -1142,7 +1137,7 @@ function PersonInfoPanel({
   const person = data.people.find((p) => p.id === personId);
 
   const { data: fullPerson, isLoading } = useQuery<PersonWithRelations>({
-    queryKey: [`/api/people/${personId}`],
+    queryKey: queryKeys.people.detail(personId),
     enabled: !!personId,
   });
 
@@ -1207,7 +1202,7 @@ function PersonInfoPanel({
                 socialAccountUuids={fullPerson.socialAccountUuids || []}
                 onUpdate={() => {
                   queryClient.invalidateQueries({
-                    queryKey: [`/api/people/${personId}`],
+                    queryKey: queryKeys.people.detail(personId),
                   });
                 }}
               />

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Server, Loader2, ImageIcon, Images, TriangleAlert, Database, Trash2, Wrench, CheckCircle2, XCircle, Sparkles, Video, Files, Archive } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -812,67 +812,36 @@ export default function ImageStorageSettingsPage() {
       </div>
 
       {/* Backfill Dialog */}
-      <AlertDialog open={maintenanceConfirm === "backfill"} onOpenChange={(open) => !open && setMaintenanceConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Scan and Register Photos?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will scan all image URLs in the database and create a row in the photos table for each one that is not already registered. Already-registered photos are skipped.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-backfill">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => { backfillMutation.mutate(); setMaintenanceConfirm(null); }}
-              data-testid="button-confirm-backfill"
-            >
-              Register Photos
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={maintenanceConfirm === "backfill"}
+        onOpenChange={(open) => !open && setMaintenanceConfirm(null)}
+        title="Scan and Register Photos?"
+        description="This will scan all image URLs in the database and create a row in the photos table for each one that is not already registered. Already-registered photos are skipped."
+        confirmLabel="Register Photos"
+        onConfirm={() => { backfillMutation.mutate(); setMaintenanceConfirm(null); }}
+      />
 
       {/* Delete Instagram Dialog */}
-      <AlertDialog open={maintenanceConfirm === "delete-instagram"} onOpenChange={(open) => !open && setMaintenanceConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete CDN Image URLs?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will permanently remove all cdninstagram.com and fbcdn.net URLs from social profile versions and post content, and delete matching rows from the photos table. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete-instagram">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => { deleteInstagramMutation.mutate(); setMaintenanceConfirm(null); }}
-              data-testid="button-confirm-delete-instagram"
-            >
-              Delete CDN URLs
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={maintenanceConfirm === "delete-instagram"}
+        onOpenChange={(open) => !open && setMaintenanceConfirm(null)}
+        title="Delete CDN Image URLs?"
+        description="This will permanently remove all cdninstagram.com and fbcdn.net URLs from social profile versions and post content, and delete matching rows from the photos table. This cannot be undone."
+        confirmLabel="Delete CDN URLs"
+        variant="destructive"
+        onConfirm={() => { deleteInstagramMutation.mutate(); setMaintenanceConfirm(null); }}
+      />
 
       {/* Delete Orphans Dialog */}
-      <AlertDialog open={maintenanceConfirm === "delete-orphans"} onOpenChange={(open) => !open && setMaintenanceConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Orphan Images?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will permanently delete all image records in the photos database table that are no longer referenced by any active entity, and delete their physical files from storage. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete-orphans">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => { deleteOrphansMutation.mutate(); setMaintenanceConfirm(null); }}
-              data-testid="button-confirm-delete-orphans"
-            >
-              Delete Orphans
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={maintenanceConfirm === "delete-orphans"}
+        onOpenChange={(open) => !open && setMaintenanceConfirm(null)}
+        title="Delete Orphan Images?"
+        description="This will permanently delete all image records in the photos database table that are no longer referenced by any active entity, and delete their physical files from storage. This cannot be undone."
+        confirmLabel="Delete Orphans"
+        variant="destructive"
+        onConfirm={() => { deleteOrphansMutation.mutate(); setMaintenanceConfirm(null); }}
+      />
     </div>
   );
 }

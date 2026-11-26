@@ -7,16 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { GroupDialog } from "@/components/group-dialog";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -304,30 +295,20 @@ export default function GroupsList() {
 
       <GroupDialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen} />
 
-      <AlertDialog open={!!groupToDelete} onOpenChange={(open) => !open && setGroupToDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Group</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete "{groupToDelete?.name}"? This will permanently remove this group and all associated notes. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (groupToDelete) {
-                  deleteGroupMutation.mutate(groupToDelete.id);
-                }
-              }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              data-testid="button-confirm-delete"
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={!!groupToDelete}
+        onOpenChange={(open) => !open && setGroupToDelete(null)}
+        title="Delete Group"
+        description={`Are you sure you want to delete "${groupToDelete?.name}"? This will permanently remove this group and all associated notes. This action cannot be undone.`}
+        confirmLabel="Delete"
+        variant="destructive"
+        isPending={deleteGroupMutation.isPending}
+        onConfirm={() => {
+          if (groupToDelete) {
+            deleteGroupMutation.mutate(groupToDelete.id);
+          }
+        }}
+      />
     </div>
   );
 }

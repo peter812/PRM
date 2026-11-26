@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { useWindowedItems } from "@/hooks/use-windowed-items";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { parseApiError } from "@/lib/api-error";
 import { cn } from "@/lib/utils";
 import { withImageSize } from "@shared/image-size";
 
@@ -117,8 +118,10 @@ function VerifyGroupPanel({ group }: { group: string }) {
   const save = useMutation({
     mutationFn: async () => (await apiRequest("POST", `/api/face-review/verify/${encodeURIComponent(group)}/confirm`, { confirm, reject })).json() as Promise<{ confirmed: number; rejected: number }>,
     onSuccess: ({ confirmed, rejected }) => toast({ title: `Confirmed ${confirmed} face${confirmed === 1 ? "" : "s"}${rejected ? `, ${rejected} marked not them` : ""}` }),
-    onError: (err: Error) =>
-      toast(err.message.startsWith("409") ? { title: "This list changed", description: "It was reloaded; check it again." } : { title: "That didn't work", description: err.message.replace(/^\d+: /, ""), variant: "destructive" }),
+    onError: (err: Error) => {
+      const parsed = parseApiError(err);
+      toast(parsed.status === 409 ? { title: "This list changed", description: "It was reloaded; check it again." } : { title: "That didn't work", description: parsed.message || "An error occurred", variant: "destructive" });
+    },
     // Faces moved: every Face review list, count and cluster may have changed.
     onSettled: () => {
       setDeselected(new Set());

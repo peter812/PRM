@@ -18,6 +18,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useImporters } from "@/lib/instagram";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
+import { formatDateTime } from "@/lib/format";
 import { getInitials } from "@/lib/utils";
 import { withImageSize } from "@shared/image-size";
 import { SocialAccountHistoryModal, type CurrentProfileValues } from "@/components/social-account-history-modal";
@@ -48,15 +50,6 @@ const KINDS: { value: SocialAccountHistoryKind; label: string }[] = [
   { value: "direct", label: "This account" },
   { value: "neighbour", label: "Observed elsewhere" },
 ];
-
-const formatDateTime = (value: Date | string) =>
-  new Date(value).toLocaleString([], {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 const PROFILE_FIELD_LABELS: Record<string, string> = {
   username: "username changed",
@@ -156,7 +149,7 @@ export function SocialAccountHistoryTab({
   const { data: importers } = useImporters();
   const hasImporter = importers ? importers.length > 0 : true;
 
-  const jobsKey = [`/api/social-accounts/${socialAccountId}/tracking-jobs`];
+  const jobsKey = queryKeys.socialAccounts.trackingJobs(socialAccountId);
   const { data: jobs } = useQuery<TrackingJob[]>({
     queryKey: jobsKey,
     enabled: canTrack && !!socialAccountId,

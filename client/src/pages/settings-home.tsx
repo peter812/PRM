@@ -20,7 +20,7 @@ import {
   Layers,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
-import { useShowScheduledTasks, setShowScheduledTasks } from "@/components/task-tracker-modal";
+import { useShowScheduledTasks, setShowScheduledTasks } from "@/hooks/use-task-preferences";
 import { Skeleton } from "@/components/ui/skeleton";
 import { imageDetailHref } from "@/lib/image-link";
 import { apiRequest } from "@/lib/queryClient";

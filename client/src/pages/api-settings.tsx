@@ -24,8 +24,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import { CopyButton } from "@/components/copy-button";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Copy, Trash2, Key, AlertTriangle } from "lucide-react";
+import { Plus, Trash2, Key, AlertTriangle } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 
 type ApiKey = {
@@ -54,10 +55,6 @@ export default function ApiSettingsPage() {
   const createKeyMutation = useMutation({
     mutationFn: async ({ name }: { name: string }) => {
       const response = await apiRequest("POST", "/api/api-keys", { name, keyType: "full" });
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to create API key");
-      }
       return response.json();
     },
     onSuccess: (data) => {
@@ -82,10 +79,6 @@ export default function ApiSettingsPage() {
   const deleteKeyMutation = useMutation({
     mutationFn: async (id: string) => {
       const response = await apiRequest("DELETE", `/api/api-keys/${id}`);
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to delete API key");
-      }
       return response.json();
     },
     onSuccess: () => {
@@ -104,14 +97,6 @@ export default function ApiSettingsPage() {
       });
     },
   });
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast({
-      title: "Copied to Clipboard",
-      description: "API key has been copied to your clipboard.",
-    });
-  };
 
   const handleCreateKey = () => {
     if (!keyName.trim()) {
@@ -332,14 +317,17 @@ export default function ApiSettingsPage() {
                     className="font-mono text-sm"
                     data-testid="input-new-key-value"
                   />
-                  <Button
+                  <CopyButton
+                    value={newKeyData.key}
                     variant="outline"
-                    size="icon"
-                    onClick={() => copyToClipboard(newKeyData.key)}
+                    onCopied={() =>
+                      toast({
+                        title: "Copied to Clipboard",
+                        description: "API key has been copied to your clipboard.",
+                      })
+                    }
                     data-testid="button-copy-new-key"
-                  >
-                    <Copy className="h-4 w-4" />
-                  </Button>
+                  />
                 </div>
               </div>
               <div className="rounded-md bg-yellow-50 dark:bg-yellow-950 p-4 border border-yellow-200 dark:border-yellow-800">

@@ -7,7 +7,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { formatDurationBetween } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   ImageSummariesDialog,
   SummaryProgressBar,
@@ -58,13 +60,6 @@ function formatQueued(t: string) {
   return d.toLocaleDateString(undefined, { month: "short", year: "numeric" });
 }
 
-function formatDuration(start: string | null, end: string | null) {
-  if (!start || !end) return "—";
-  const secs = Math.max(0, Math.round((new Date(end).getTime() - new Date(start).getTime()) / 1000));
-  const m = Math.floor(secs / 60);
-  return m > 0 ? `${m}m ${secs % 60}s` : `${secs}s`;
-}
-
 function postLabel(row: SummaryQueueRow): string {
   const kind = row.postType === "story" ? "Story" : "Post";
   return row.postedAt ? `${kind} · ${new Date(row.postedAt).toLocaleDateString()}` : kind;
@@ -75,6 +70,7 @@ export default function SummaryTasksPage() {
   const [kind, setKind] = useState<Kind>("post");
   const [status, setStatus] = useState("all");
   const [openRowId, setOpenRowId] = useState<string | null>(null);
+  const [confirmClearQueued, setConfirmClearQueued] = useState(false);
 
   const { data: queue, isLoading } = useQuery<SummaryQueue>({
     queryKey: ["/api/summary-queue", { kind, status }],
@@ -159,10 +155,7 @@ export default function SummaryTasksPage() {
             variant="outline"
             size="sm"
             disabled={queueMutation.isPending || !counts.pending}
-            onClick={() => {
-              if (!confirm(`Remove all ${counts.pending} queued summary tasks?`)) return;
-              queueMutation.mutate({ method: "DELETE", path: "/api/summary-queue/queued" });
-            }}
+            onClick={() => setConfirmClearQueued(true)}
             data-testid="button-summary-clear-queued"
           >
             <Trash2 className="h-3.5 w-3.5 mr-1" />
@@ -231,7 +224,7 @@ export default function SummaryTasksPage() {
                   </TableCell>
                   <TableCell className="text-right">{row.attempts}</TableCell>
                   <TableCell className="text-muted-foreground whitespace-nowrap text-xs" title={new Date(row.createdAt).toLocaleString()}>{formatQueued(row.createdAt)}</TableCell>
-                  <TableCell className="text-muted-foreground whitespace-nowrap text-xs" title={row.completedAt ? new Date(row.completedAt).toLocaleString() : undefined}>{formatDuration(row.startedAt, row.completedAt)}</TableCell>
+                  <TableCell className="text-muted-foreground whitespace-nowrap text-xs" title={row.completedAt ? new Date(row.completedAt).toLocaleString() : undefined}>{formatDurationBetween(row.startedAt, row.completedAt)}</TableCell>
                   <TableCell className="text-xs text-destructive max-w-xs truncate" title={row.error ?? undefined}>
                     {row.error ?? ""}
                   </TableCell>
@@ -250,6 +243,20 @@ export default function SummaryTasksPage() {
         onOpenChange={(o) => !o && setOpenRowId(null)}
         progress={openRow?.progress ?? null}
         title={openRow ? `Image summaries — @${openRow.username ?? ""} ${postLabel(openRow)}` : "Image summaries"}
+      />
+
+      <ConfirmDialog
+        open={confirmClearQueued}
+        onOpenChange={setConfirmClearQueued}
+        title="Remove queued summary tasks?"
+        description={`Remove all ${counts.pending ?? 0} queued summary tasks?`}
+        confirmLabel="Remove all"
+        variant="destructive"
+        isPending={queueMutation.isPending}
+        onConfirm={() => {
+          setConfirmClearQueued(false);
+          queueMutation.mutate({ method: "DELETE", path: "/api/summary-queue/queued" });
+        }}
       />
     </div>
   );

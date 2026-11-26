@@ -17,6 +17,8 @@ import type { PersonWithRelations, Note, Interaction } from "@shared/schema";
 import { formatPhoneNumberForDisplay, getTruePeopleSearchUrl } from "@shared/phone-utils";
 import { withImageSize } from "@shared/image-size";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
+import { queryKeys } from "@/lib/query-keys";
 import { useMutation } from "@tanstack/react-query";
 import { PersonSocialAccountsChips } from "@/components/person-social-accounts-chips";
 import { PersonSocialAccountsCard, PersonOsintRunsCard } from "@/components/person-osint";
@@ -87,7 +89,7 @@ export default function PersonProfile() {
   };
 
   const { data: person, isLoading, isError, error } = useQuery<PersonWithRelations>({
-    queryKey: ["/api/people", id],
+    queryKey: queryKeys.people.detail(id ?? ""),
     enabled: !!id,
   });
 
@@ -95,19 +97,15 @@ export default function PersonProfile() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("image", file);
-      const response = await fetch("/api/prm-face/img/add", { method: "POST", body: formData });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || "Failed to upload photo");
-      }
+      const response = await apiRequest("POST", "/api/prm-face/img/add", formData);
       return response.json();
     },
     onSuccess: () => {
       toast({ title: "Photo uploaded", description: "Photo added to facial recognition database." });
       if (id) queryClient.invalidateQueries({ queryKey: ["/api/image/query-person", id] });
     },
-    onError: (error: Error) => {
-      toast({ title: "Upload failed", description: error.message, variant: "destructive" });
+    onError: (error: unknown) => {
+      toast({ title: "Upload failed", description: getApiErrorMessage(error, "Failed to upload photo"), variant: "destructive" });
     },
   });
 
@@ -118,7 +116,7 @@ export default function PersonProfile() {
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/people", id] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.people.detail(id ?? "") });
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
       queryClient.invalidateQueries({ queryKey: ["/api/social-accounts/by-ids"] });
       toast({
@@ -138,7 +136,7 @@ export default function PersonProfile() {
   const lowValueMutation = useMutation({
     mutationFn: async (isLowValue: number) => apiRequest("PATCH", `/api/people/${id}`, { isLowValue }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/people", id] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.people.detail(id ?? "") });
       queryClient.invalidateQueries({ queryKey: ["/api/people/paginated"] });
     },
     onError: () => toast({ title: "Error", description: "Failed to update low-value status", variant: "destructive" }),
@@ -598,7 +596,7 @@ export default function PersonProfile() {
                       initialAccounts={person.socialAccounts}
                       onUpdate={() => {
                         queryClient.invalidateQueries({
-                          queryKey: ["/api/people", person.id],
+                          queryKey: queryKeys.people.detail(person.id),
                         });
                       }}
                     />

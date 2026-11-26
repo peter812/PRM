@@ -16,6 +16,7 @@ import { useNoFaceToggle } from "@/components/no-face-account";
 import { useToast } from "@/hooks/use-toast";
 import { useWindowedItems } from "@/hooks/use-windowed-items";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { cn } from "@/lib/utils";
 import { withImageSize } from "@shared/image-size";
 
@@ -89,7 +90,7 @@ export function AccountFacesTab({ accountId }: { accountId: string }) {
 }
 
 const onMutationError = (toast: ReturnType<typeof useToast>["toast"]) => (err: Error) =>
-  toast({ title: "That didn't work", description: err.message.replace(/^\d+: /, ""), variant: "destructive" });
+  toast({ title: "That didn't work", description: getApiErrorMessage(err), variant: "destructive" });
 
 /** Confirm auto-assigned faces where they are. */
 function useKeepFaces(accountId: string, label: string) {

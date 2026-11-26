@@ -3,13 +3,10 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import {
   Download,
   Trash2,
-  Search,
   CheckCircle2,
   Clock,
   Chrome,
   FileSpreadsheet,
-  CheckSquare,
-  Square,
   RefreshCw,
   Calendar,
   Eye,
@@ -17,9 +14,6 @@ import {
   Mail,
   Phone,
   MapPin,
-  ExternalLink,
-  User,
-  Layers
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -27,6 +21,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { SearchInput } from "@/components/search-input";
+import { PaginationBar } from "@/components/pagination-bar";
 import {
   Select,
   SelectContent,
@@ -44,6 +40,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
+import { downloadBlob } from "@/lib/download";
 
 interface ExtensionImportItem {
   id: string;
@@ -201,13 +198,7 @@ export default function ExtensionImportsSettingsPage() {
       }
 
       const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.setAttribute("href", url);
-      link.setAttribute("download", `${username}_${type}_${new Date().toISOString().slice(0, 10)}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      downloadBlob(blob, `${username}_${type}_${new Date().toISOString().slice(0, 10)}.csv`);
     } catch (err: any) {
       toast({ title: "Download Error", description: err.message, variant: "destructive" });
     }
@@ -234,15 +225,11 @@ export default function ExtensionImportsSettingsPage() {
 
       {/* Filter Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="relative">
-          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search username..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9"
-          />
-        </div>
+        <SearchInput
+          placeholder="Search username..."
+          value={search}
+          onChange={setSearch}
+        />
 
         <Select value={statusFilter} onValueChange={(val: any) => setStatusFilter(val)}>
           <SelectTrigger>
@@ -452,6 +439,16 @@ export default function ExtensionImportsSettingsPage() {
           </TableBody>
         </Table>
       </Card>
+
+      {data && (
+        <PaginationBar
+          page={page}
+          totalPages={data.totalPages}
+          totalItems={data.total}
+          itemLabel="records"
+          onPageChange={setPage}
+        />
+      )}
 
       {/* Scraped Record Preview Dialog */}
       <Dialog open={!!previewItem} onOpenChange={(open) => !open && setPreviewItem(null)}>

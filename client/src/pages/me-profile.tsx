@@ -11,7 +11,8 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import type { PersonWithRelations, Note, Interaction } from "@shared/schema";
 import { formatPhoneNumberForDisplay, getTruePeopleSearchUrl } from "@shared/phone-utils";
-import { queryClient } from "@/lib/queryClient";
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import { PersonSocialAccountsChips } from "@/components/person-social-accounts-chips";
@@ -64,19 +65,15 @@ export default function MeProfile() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("image", file);
-      const response = await fetch("/api/prm-face/img/add", { method: "POST", body: formData });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || "Failed to upload photo");
-      }
+      const response = await apiRequest("POST", "/api/prm-face/img/add", formData);
       return response.json();
     },
     onSuccess: () => {
       toast({ title: "Photo uploaded", description: "Photo added to facial recognition database." });
       if (person) queryClient.invalidateQueries({ queryKey: ["/api/image/query-person", person.id] });
     },
-    onError: (error: Error) => {
-      toast({ title: "Upload failed", description: error.message, variant: "destructive" });
+    onError: (error: unknown) => {
+      toast({ title: "Upload failed", description: getApiErrorMessage(error, "Failed to upload photo"), variant: "destructive" });
     },
   });
 

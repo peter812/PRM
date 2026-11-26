@@ -17,38 +17,9 @@ import { Loader2, CheckCircle2, XCircle, Clock, Trash2, Pause, CirclePlay, Downl
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatBytes } from "@/lib/utils";
+import { formatTimestampWithSeconds } from "@/lib/format";
+import { getTaskLabel } from "@/lib/task-labels";
 import type { Task } from "@shared/schema";
-
-function getTaskLabel(type: string): string {
-  switch (type) {
-    case "refresh_follower_count":
-      return "Follower Count Refresh";
-    case "mass_refresh_follower_count":
-      return "Mass Follower Count Refresh";
-    case "get_img":
-      return "Image Download";
-    case "migrate_profile_image_tiers":
-      return "Migrate Profile Image Tiers";
-    case "bake_image_variants":
-      return "Bake Image Variants";
-    case "prm_s3_backup":
-      return "PRM-S3 Backup";
-    case "import_social":
-      return "Social Extraction Import";
-    case "import_instagram":
-      return "Instagram Import";
-    case "import_instagram_backup":
-      return "Instagram Backup Import";
-    case "import_sms":
-      return "SMS Backup Import";
-    case "export_xml":
-      return "XML Export";
-    case "import_xml":
-      return "XML Import";
-    default:
-      return type;
-  }
-}
 
 function TaskStatusBadge({ status }: { status: string }) {
   switch (status) {
@@ -364,7 +335,7 @@ export default function TasksSettingsPage() {
                       </div>
                       <TaskResultDisplay task={task} />
                       <span className="text-xs text-muted-foreground" data-testid={`text-task-time-${task.id}`}>
-                        {task.createdAt ? new Date(task.createdAt).toLocaleString() : ""}
+                        {formatTimestampWithSeconds(task.createdAt, "")}
                       </span>
                     </div>
                     <div className="flex items-center gap-1">

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -7,6 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { ChevronDown, Layers, Trash2 } from "lucide-react";
 import type { Task } from "@shared/schema";
+import { useShowScheduledTasks, setShowScheduledTasks } from "@/hooks/use-task-preferences";
+import { getTaskLabel } from "@/lib/task-labels";
 
 interface SocialJob {
   id: string;
@@ -32,37 +34,6 @@ interface TrackedTask {
   status: string;
   name: string;
   sub: string | null;
-}
-
-function getTaskLabel(type: string): string {
-  switch (type) {
-    case "refresh_follower_count":
-      return "Follower Count Refresh";
-    case "mass_refresh_follower_count":
-      return "Mass Follower Count Refresh";
-    case "get_img":
-      return "Image Download";
-    case "migrate_profile_image_tiers":
-      return "Migrate Profile Image Tiers";
-    case "bake_image_variants":
-      return "Bake Image Variants";
-    case "prm_s3_backup":
-      return "PRM-S3 Backup";
-    case "import_social":
-      return "Social Extraction Import";
-    case "import_instagram":
-      return "Instagram Import";
-    case "import_instagram_backup":
-      return "Instagram Backup Import";
-    case "import_sms":
-      return "SMS Backup Import";
-    case "export_xml":
-      return "XML Export";
-    case "import_xml":
-      return "XML Import";
-    default:
-      return type;
-  }
 }
 
 const SOCIAL_KIND_LABEL: Record<string, string> = {
@@ -92,156 +63,11 @@ const storyRunStatus = (status: string) =>
 const isActive = (status: string) =>
   status === "pending" || status === "in_progress" || status === "queued" || status === "running" || status === "starting";
 
-// "Show scheduled social checks" is shared with Settings Home, since the panel
-// (and its switch) disappears when it has nothing to show.
-const SHOW_SCHEDULED_KEY = "task-tracker-show-scheduled";
-let showScheduledValue = (() => {
-  try {
-    return localStorage.getItem(SHOW_SCHEDULED_KEY) !== "0";
-  } catch {
-    return true;
-  }
-})();
-const showScheduledListeners = new Set<() => void>();
-
-export function setShowScheduledTasks(on: boolean) {
-  showScheduledValue = on;
-  try {
-    localStorage.setItem(SHOW_SCHEDULED_KEY, on ? "1" : "0");
-  } catch {}
-  showScheduledListeners.forEach((l) => l());
-}
-
-export function useShowScheduledTasks() {
-  return useSyncExternalStore(
-    (cb) => {
-      showScheduledListeners.add(cb);
-      return () => showScheduledListeners.delete(cb);
-    },
-    () => showScheduledValue
-  );
-}
-
 const EMPTY_TASKS: Task[] = [];
 const EMPTY_JOBS: SocialJob[] = [];
 const EMPTY_STORY_RUNS: StoryRun[] = [];
 
-function useTaskSSE() {
-  useEffect(() => {
-    const es = new EventSource("/api/v1/events/stream", { withCredentials: true });
-    let hasConnectedOnce = false;
-    let trackingDebounce: ReturnType<typeof setTimeout> | null = null;
-    let imageTaskDebounce: ReturnType<typeof setTimeout> | null = null;
-
-    const scheduleTrackingInvalidate = () => {
-      if (trackingDebounce) clearTimeout(trackingDebounce);
-      trackingDebounce = setTimeout(() => {
-        trackingDebounce = null;
-        void queryClient.invalidateQueries({ queryKey: ["/api/tracking-jobs/current"] });
-      }, 150);
-    };
-
-    const scheduleImageTaskInvalidate = () => {
-      if (imageTaskDebounce) clearTimeout(imageTaskDebounce);
-      imageTaskDebounce = setTimeout(() => {
-        imageTaskDebounce = null;
-        void queryClient.invalidateQueries({ queryKey: ["/api/image-tasks"] });
-      }, 150);
-    };
-
-    es.addEventListener("connected", () => {
-      if (hasConnectedOnce) {
-        void queryClient.invalidateQueries({ queryKey: ["/api/tasks/current"] });
-        void queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-        void queryClient.invalidateQueries({ queryKey: ["/api/tracking-jobs/current"] });
-        void queryClient.invalidateQueries({ queryKey: ["/api/image-tasks"] });
-        void queryClient.invalidateQueries({ queryKey: ["/api/stories/runs/current"] });
-      }
-      hasConnectedOnce = true;
-    });
-
-    es.addEventListener("task.updated", (e: MessageEvent) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.action === "progress" && data.id) {
-          const patchTask = (t: Task) =>
-            t.id === data.id
-              ? {
-                  ...t,
-                  progress: typeof data.progress === "number" ? data.progress : t.progress,
-                  progressMessage: data.progressMessage !== undefined ? data.progressMessage : t.progressMessage,
-                }
-              : t;
-          queryClient.setQueryData<Task[]>(["/api/tasks/current"], (old) => old?.map(patchTask));
-          queryClient.setQueryData<Task[]>(["/api/tasks"], (old) => old?.map(patchTask));
-          queryClient.setQueryData<Task>([`/api/tasks/${data.id}`], (old) => (old ? patchTask(old) : old));
-        } else {
-          void queryClient.invalidateQueries({ queryKey: ["/api/tasks/current"] });
-          void queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
-          if (data.id) {
-            void queryClient.invalidateQueries({ queryKey: [`/api/tasks/${data.id}`] });
-          }
-        }
-      } catch {}
-    });
-
-    es.addEventListener("image_task.updated", (e: MessageEvent) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.action === "progress" && data.id && data.parentTaskId) {
-          queryClient.setQueryData<{ items: any[]; total: number; page: number; limit: number; totalPages: number }>(
-            ["/api/image-tasks", "parent", data.parentTaskId],
-            (old) =>
-              old
-                ? {
-                    ...old,
-                    items: old.items.map((item) =>
-                      item.id === data.id
-                        ? {
-                            ...item,
-                            progress: typeof data.progress === "number" ? data.progress : item.progress,
-                            progressMessage:
-                              data.progressMessage !== undefined ? data.progressMessage : item.progressMessage,
-                          }
-                        : item
-                    ),
-                  }
-                : old
-          );
-        } else {
-          scheduleImageTaskInvalidate();
-        }
-      } catch {}
-    });
-
-    es.addEventListener("tracking_job.updated", () => {
-      scheduleTrackingInvalidate();
-    });
-
-    es.addEventListener("story_run.updated", () => {
-      void queryClient.invalidateQueries({ queryKey: ["/api/stories/runs/current"] });
-      void queryClient.invalidateQueries({ queryKey: ["/api/stories/runs"] });
-    });
-
-    es.addEventListener("worker.status", (e: MessageEvent) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (typeof data.paused === "boolean") {
-          queryClient.setQueryData(["/api/tasks/worker-status"], { paused: data.paused });
-        }
-      } catch {}
-    });
-
-    return () => {
-      if (trackingDebounce) clearTimeout(trackingDebounce);
-      if (imageTaskDebounce) clearTimeout(imageTaskDebounce);
-      es.close();
-    };
-  }, []);
-}
-
 export function TaskTrackerModal() {
-  useTaskSSE();
   const { toast } = useToast();
   const [minimized, setMinimized] = useState(false);
   const showScheduled = useShowScheduledTasks();

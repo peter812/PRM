@@ -44,6 +44,221 @@ function HistoryChip() {
   );
 }
 
+interface SearchSelectionPayload {
+  id: string | number;
+  category: SearchCategory;
+  title: string;
+  subtitle?: string;
+  url: string;
+  imageUrl?: string | null;
+}
+
+interface SearchResultRowProps {
+  title: string;
+  inHistory: boolean;
+  testId: string;
+  subtitle?: string | null;
+  badges?: string[];
+  leading: React.ReactNode;
+  boldTitle?: boolean;
+  onClick: () => void;
+}
+
+function SearchResultRow({
+  title,
+  inHistory,
+  testId,
+  subtitle,
+  badges,
+  leading,
+  boldTitle = true,
+  onClick,
+}: SearchResultRowProps) {
+  return (
+    <button
+      onClick={onClick}
+      className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
+      data-testid={testId}
+    >
+      <div className="flex items-center gap-3">
+        {leading}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className={`${boldTitle ? "font-medium " : ""}text-sm truncate`}>
+              {title}
+            </span>
+            {inHistory && <HistoryChip />}
+          </div>
+          {subtitle && (
+            <div className="text-xs text-muted-foreground truncate">{subtitle}</div>
+          )}
+          {badges && badges.length > 0 && (
+            <div className="flex gap-1 mt-1">
+              {badges.slice(0, 2).map((t, idx) => (
+                <Badge key={idx} variant="secondary" className="text-xs">
+                  {t}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function MutedIconCircle({ icon: Icon }: { icon: React.ComponentType<{ className?: string }> }) {
+  return (
+    <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
+      <Icon className="h-4 w-4 text-muted-foreground" />
+    </div>
+  );
+}
+
+interface CategoryRendererConfig<T extends { id: any } = any> {
+  getItems: (results: MegaSearchResult | undefined) => T[] | undefined;
+  getTitle: (item: T) => string;
+  mapRow: (
+    item: T,
+    title: string,
+  ) => {
+    testId: string;
+    subtitle?: string | null;
+    badges?: string[];
+    leading: React.ReactNode;
+    boldTitle?: boolean;
+    getSelection: () => SearchSelectionPayload | null;
+  };
+}
+
+const CATEGORY_RENDERERS: Partial<Record<SearchCategory, CategoryRendererConfig>> = {
+  people: {
+    getItems: (results) => results?.people,
+    getTitle: (p: Person) => formatPersonName(p),
+    mapRow: (person: Person, fullName) => ({
+      testId: `result-person-${person.id}`,
+      subtitle: [person.company, person.title].filter(Boolean).join(" • "),
+      leading: (
+        <Avatar className="w-8 h-8">
+          {person.imageUrl && <AvatarImage src={person.imageUrl} alt={fullName} />}
+          <AvatarFallback className="text-xs">{personInitials(person)}</AvatarFallback>
+        </Avatar>
+      ),
+      getSelection: () => ({
+        id: person.id,
+        category: "people",
+        title: fullName,
+        subtitle: [person.company, person.title].filter(Boolean).join(" • "),
+        url: `/person/${person.id}`,
+        imageUrl: person.imageUrl,
+      }),
+    }),
+  },
+  groups: {
+    getItems: (results) => results?.groups,
+    getTitle: (g: Group) => g.name,
+    mapRow: (group: Group, groupName) => ({
+      testId: `result-group-${group.id}`,
+      badges: group.type ?? undefined,
+      leading: (
+        <Avatar className="w-8 h-8">
+          {group.imageUrl && <AvatarImage src={group.imageUrl} alt={groupName} />}
+          <AvatarFallback className="text-xs" style={{ backgroundColor: group.color }}>
+            {getInitials(groupName)}
+          </AvatarFallback>
+        </Avatar>
+      ),
+      getSelection: () => ({
+        id: group.id,
+        category: "groups",
+        title: groupName,
+        url: `/group/${group.id}`,
+        imageUrl: group.imageUrl,
+      }),
+    }),
+  },
+  interactions: {
+    getItems: (results) => results?.interactions,
+    getTitle: (i: Interaction) => i.title || "Interaction",
+    mapRow: (interaction: Interaction, title) => ({
+      testId: `result-interaction-${interaction.id}`,
+      subtitle: interaction.description,
+      leading: <MutedIconCircle icon={Calendar} />,
+      getSelection: () =>
+        interaction.peopleIds && interaction.peopleIds.length > 0
+          ? {
+              id: interaction.id,
+              category: "interactions",
+              title,
+              subtitle: interaction.description || undefined,
+              url: `/person/${interaction.peopleIds[0]}`,
+            }
+          : null,
+    }),
+  },
+  notes: {
+    getItems: (results) => results?.notes,
+    getTitle: (n: Note) => n.content,
+    mapRow: (note: Note, title) => ({
+      testId: `result-note-${note.id}`,
+      boldTitle: false,
+      leading: <MutedIconCircle icon={FileText} />,
+      getSelection: () => ({
+        id: note.id,
+        category: "notes",
+        title,
+        url: `/person/${note.personId}`,
+      }),
+    }),
+  },
+  socialProfiles: {
+    getItems: (results) => results?.socialProfiles,
+    getTitle: (a: SocialAccountWithCurrentProfile) => `@${a.username}`,
+    mapRow: (account: SocialAccountWithCurrentProfile, title) => ({
+      testId: `result-social-${account.id}`,
+      subtitle: account.currentProfile?.accountUrl,
+      leading: <MutedIconCircle icon={AtSign} />,
+      getSelection: () => ({
+        id: account.id,
+        category: "socialProfiles",
+        title,
+        subtitle: account.currentProfile?.accountUrl || undefined,
+        url: `/social-accounts/${account.id}`,
+      }),
+    }),
+  },
+  dailyNotes: {
+    getItems: (results) => results?.dailyNotes,
+    getTitle: (d: DailyNote) => d.userTitle || d.date,
+    mapRow: (dailyNote: DailyNote, title) => ({
+      testId: `result-daily-note-${dailyNote.id}`,
+      subtitle: dailyNote.body,
+      leading: <MutedIconCircle icon={BookOpen} />,
+      getSelection: () => ({
+        id: dailyNote.id,
+        category: "dailyNotes",
+        title,
+        subtitle: dailyNote.body || undefined,
+        url: `/daily-notes/${dailyNote.id}`,
+      }),
+    }),
+  },
+  chats: {
+    getItems: (results) => results?.chats,
+    getTitle: (c: AiChat) => c.title,
+    mapRow: (chat: AiChat, title) => ({
+      testId: `result-chat-${chat.id}`,
+      leading: <MutedIconCircle icon={MessageSquare} />,
+      getSelection: () => ({
+        id: chat.id,
+        category: "chats",
+        title,
+        url: `/ai-chat-demo/${chat.id}`,
+      }),
+    }),
+  },
+};
+
 type SearchTypeFilter = 'all' | SearchCategory;
 
 interface GlobalSearchProps {
@@ -251,366 +466,47 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
   const renderCategory = (category: SearchCategory) => {
     if (!effectiveEnabled[category]) return null;
 
+    const renderer = CATEGORY_RENDERERS[category];
+    if (!renderer) return null;
+
+    const rawItems = renderer.getItems(results);
+    const entries = sortWithHistory(category, rawItems, renderer.getTitle);
+    if (entries.length === 0) return null;
+
     const Icon = CATEGORY_ICONS[category];
     const label = CATEGORY_LABELS[category];
 
-    switch (category) {
-      case 'people': {
-        const entries = sortWithHistory(
-          'people',
-          results?.people,
-          (p) => formatPersonName(p)
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t first:border-t-0">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: person, title: fullName, inHistory }) => (
-              <button
-                key={person.id}
-                onClick={() =>
-                  handleSelect({
-                    id: person.id,
-                    category: 'people',
-                    title: fullName,
-                    subtitle: [person.company, person.title].filter(Boolean).join(" • "),
-                    url: `/person/${person.id}`,
-                    imageUrl: person.imageUrl,
-                  })
-                }
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-person-${person.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <Avatar className="w-8 h-8">
-                    {person.imageUrl && (
-                      <AvatarImage src={person.imageUrl} alt={fullName} />
-                    )}
-                    <AvatarFallback className="text-xs">
-                      {personInitials(person)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-sm truncate">{fullName}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                    {(person.company || person.title) && (
-                      <div className="text-xs text-muted-foreground truncate">
-                        {person.company}
-                        {person.company && person.title && " • "}
-                        {person.title}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      case 'groups': {
-        const entries = sortWithHistory(
-          'groups',
-          results?.groups,
-          (g) => g.name
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: group, title: groupName, inHistory }) => (
-              <button
-                key={group.id}
-                onClick={() =>
-                  handleSelect({
-                    id: group.id,
-                    category: 'groups',
-                    title: groupName,
-                    url: `/group/${group.id}`,
-                    imageUrl: group.imageUrl,
-                  })
-                }
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-group-${group.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <Avatar className="w-8 h-8">
-                    {group.imageUrl && (
-                      <AvatarImage src={group.imageUrl} alt={groupName} />
-                    )}
-                    <AvatarFallback
-                      className="text-xs"
-                      style={{ backgroundColor: group.color }}
-                    >
-                      {getInitials(groupName)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-sm truncate">{groupName}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                    {group.type && group.type.length > 0 && (
-                      <div className="flex gap-1 mt-1">
-                        {group.type.slice(0, 2).map((t, idx) => (
-                          <Badge key={idx} variant="secondary" className="text-xs">
-                            {t}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      case 'interactions': {
-        const entries = sortWithHistory(
-          'interactions',
-          results?.interactions,
-          (i) => i.title || 'Interaction'
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: interaction, title, inHistory }) => (
-              <button
-                key={interaction.id}
-                onClick={() => {
-                  if (interaction.peopleIds && interaction.peopleIds.length > 0) {
-                    handleSelect({
-                      id: interaction.id,
-                      category: 'interactions',
-                      title,
-                      subtitle: interaction.description || undefined,
-                      url: `/person/${interaction.peopleIds[0]}`,
-                    });
-                  }
-                }}
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-interaction-${interaction.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
-                    <Calendar className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-sm truncate">{title}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                    {interaction.description && (
-                      <div className="text-xs text-muted-foreground truncate">
-                        {interaction.description}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      case 'notes': {
-        const entries = sortWithHistory(
-          'notes',
-          results?.notes,
-          (n) => n.content
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: note, title, inHistory }) => (
-              <button
-                key={note.id}
-                onClick={() =>
-                  handleSelect({
-                    id: note.id,
-                    category: 'notes',
-                    title,
-                    url: `/person/${note.personId}`,
-                  })
-                }
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-note-${note.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
-                    <FileText className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm truncate">{title}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      case 'socialProfiles': {
-        const entries = sortWithHistory(
-          'socialProfiles',
-          results?.socialProfiles,
-          (a) => `@${a.username}`
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: account, title, inHistory }) => (
-              <button
-                key={account.id}
-                onClick={() => {
-                  handleSelect({
-                    id: account.id,
-                    category: 'socialProfiles',
-                    title,
-                    subtitle: account.currentProfile?.accountUrl || undefined,
-                    url: `/social-accounts/${account.id}`,
-                  });
-                }}
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-social-${account.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
-                    <AtSign className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-sm truncate">{title}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                    {account.currentProfile?.accountUrl && (
-                      <div className="text-xs text-muted-foreground truncate">
-                        {account.currentProfile?.accountUrl}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      case 'dailyNotes': {
-        const entries = sortWithHistory(
-          'dailyNotes',
-          results?.dailyNotes,
-          (d) => d.userTitle || d.date
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: dailyNote, title, inHistory }) => (
-              <button
-                key={dailyNote.id}
-                onClick={() =>
-                  handleSelect({
-                    id: dailyNote.id,
-                    category: 'dailyNotes',
-                    title,
-                    subtitle: dailyNote.body || undefined,
-                    url: `/daily-notes/${dailyNote.id}`,
-                  })
-                }
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-daily-note-${dailyNote.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
-                    <BookOpen className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-sm truncate">{title}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                    {dailyNote.body && (
-                      <div className="text-xs text-muted-foreground truncate">
-                        {dailyNote.body}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      case 'chats': {
-        const entries = sortWithHistory(
-          'chats',
-          results?.chats,
-          (c) => c.title
-        );
-        if (entries.length === 0) return null;
-        return (
-          <div key={category}>
-            <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t">
-              <Icon className="h-3 w-3" />
-              {label}
-            </div>
-            {entries.map(({ item: chat, title, inHistory }) => (
-              <button
-                key={chat.id}
-                onClick={() =>
-                  handleSelect({
-                    id: chat.id,
-                    category: 'chats',
-                    title,
-                    url: `/ai-chat-demo/${chat.id}`,
-                  })
-                }
-                className="w-full px-3 py-2 hover-elevate active-elevate-2 text-left"
-                data-testid={`result-chat-${chat.id}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center">
-                    <MessageSquare className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-sm truncate">{title}</span>
-                      {inHistory && <HistoryChip />}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            ))}
-          </div>
-        );
-      }
-      default:
-        return null;
-    }
+    return (
+      <div key={category}>
+        <div
+          className={`px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2 border-t${
+            category === 'people' ? ' first:border-t-0' : ''
+          }`}
+        >
+          <Icon className="h-3 w-3" />
+          {label}
+        </div>
+        {entries.map(({ item, title, inHistory }) => {
+          const row = renderer.mapRow(item, title);
+          return (
+            <SearchResultRow
+              key={item.id}
+              title={title}
+              inHistory={inHistory}
+              testId={row.testId}
+              subtitle={row.subtitle}
+              badges={row.badges}
+              leading={row.leading}
+              boldTitle={row.boldTitle}
+              onClick={() => {
+                const selection = row.getSelection();
+                if (selection) handleSelect(selection);
+              }}
+            />
+          );
+        })}
+      </div>
+    );
   };
 
   return (

@@ -25,6 +25,7 @@ import { IMPORTERS_KEY, RUNS_KEY, useImporters, type Importer } from "@/lib/inst
 import { INSTAGRAM_TYPE_ID } from "@shared/constants";
 import type { SocialAccount, TrackingJob } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
 import { useToast } from "@/hooks/use-toast";
 import { RECENT_CHECK_HOURS, TRACKING_KIND_LABEL, TRACKING_MENTIONS_CREATE_KEY, TRACKING_MENTIONS_QUEUE_INFO_KEY, trackingBlocker, type TrackingKind } from "@shared/interest-level";
 import { OSINT_TOOLS } from "@shared/osint-tools";
@@ -184,7 +185,7 @@ function UpcomingCard() {
       apiRequest("PATCH", `/api/social-accounts/${accountId}`, { interestLevel: level }),
     onMutate: ({ accountId, level }) => setPicked((p) => ({ ...p, [accountId]: level })),
     onSuccess: (_r, { accountId }) => {
-      queryClient.invalidateQueries({ queryKey: [`/api/social-accounts/${accountId}`] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.socialAccounts.detail(accountId) });
       refetch().finally(() => setPicked(({ [accountId]: _, ...rest }) => rest));
     },
     onError: (e: Error, { accountId }) => {
@@ -253,7 +254,7 @@ function UpcomingCard() {
 /** Queue one check of each kind for an account; the next tracking run picks it up. */
 function QueueCheckButtons({ account }: { account: SocialAccount }) {
   const { toast } = useToast();
-  const jobsKey = [`/api/social-accounts/${account.id}/tracking-jobs`];
+  const jobsKey = queryKeys.socialAccounts.trackingJobs(account.id);
   // Same key as AccountTracking, so both show a kind as queued at once.
   const { data: jobs } = useQuery<TrackingJob[]>({
     queryKey: jobsKey,
@@ -312,7 +313,7 @@ function AccountTrackingCard() {
     enabled: searching,
   });
   // Same key AccountTracking invalidates, so a level change shows up in the schedule at once.
-  const { data: account } = useQuery<SocialAccount>({ queryKey: [`/api/social-accounts/${selectedId}`], enabled: !!selectedId });
+  const { data: account } = useQuery<SocialAccount>({ queryKey: queryKeys.socialAccounts.detail(selectedId ?? ""), enabled: !!selectedId });
 
   return (
     <Card>

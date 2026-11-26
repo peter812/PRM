@@ -10,8 +10,10 @@ import { ChevronDown, Home, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import type { PersonAddress } from "@shared/schema";
 import { formatDateRange } from "@shared/partial-date";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { useToast } from "@/hooks/use-toast";
 import { mapHref } from "@/lib/map-shared";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -36,6 +38,7 @@ export function PersonAddresses({ personId }: { personId: string }) {
   const queryKey = ["/api/people", personId, "addresses"];
   const { data: addresses = [] } = useQuery<PersonAddress[]>({ queryKey });
   const [editing, setEditing] = useState<PersonAddress | "new" | null>(null);
+  const [deletingAddress, setDeletingAddress] = useState<PersonAddress | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
   const [showPast, setShowPast] = useState(false);
 
@@ -51,7 +54,7 @@ export function PersonAddresses({ personId }: { personId: string }) {
       }
     },
     onError: (error: Error) => {
-      toast({ title: "Couldn't save address", description: error.message.replace(/^\d+: /, ""), variant: "destructive" });
+      toast({ title: "Couldn't save address", description: getApiErrorMessage(error), variant: "destructive" });
     },
   });
 
@@ -119,7 +122,7 @@ export function PersonAddresses({ personId }: { personId: string }) {
           <button
             title="Delete"
             className="text-muted-foreground hover:text-destructive"
-            onClick={() => confirm(`Delete ${a.address}?`) && mutation.mutate({ method: "DELETE", url: `/api/addresses/${a.id}` })}
+            onClick={() => setDeletingAddress(a)}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -193,6 +196,20 @@ export function PersonAddresses({ personId }: { personId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={deletingAddress !== null}
+        onOpenChange={(o) => !o && setDeletingAddress(null)}
+        title="Delete address"
+        description={deletingAddress ? `Delete ${deletingAddress.address}?` : ""}
+        confirmLabel="Delete"
+        variant="destructive"
+        isPending={mutation.isPending}
+        onConfirm={() => {
+          if (!deletingAddress) return;
+          mutation.mutate({ method: "DELETE", url: `/api/addresses/${deletingAddress.id}` });
+          setDeletingAddress(null);
+        }}
+      />
     </div>
   );
 }

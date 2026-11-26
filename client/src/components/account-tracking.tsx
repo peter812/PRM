@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryKeys } from "@/lib/query-keys";
 import { useToast } from "@/hooks/use-toast";
 import type { SocialAccount, TrackingJob } from "@shared/schema";
 import {
@@ -61,7 +62,7 @@ export function AccountTracking({ account, uuid }: { account: SocialAccount; uui
   const [editing, setEditing] = useState(false);
   // Polled only while someone is looking at the jobs or one is still waiting to finish.
   const { data: jobs } = useQuery<TrackingJob[]>({
-    queryKey: [`/api/social-accounts/${account.id}/tracking-jobs`],
+    queryKey: queryKeys.socialAccounts.trackingJobs(account.id),
     refetchInterval: (q) => (editing || q.state.data?.some((j) => j.status === "queued" || j.status === "running") ? 30_000 : false),
   });
   // An open not_found issue keeps the account off the schedule (account-issues-plan.md §4).
@@ -71,13 +72,12 @@ export function AccountTracking({ account, uuid }: { account: SocialAccount; uui
   const inherited = scanCadence({ ...account, scanEveryDays: null }, parseScanCadences(settings?.tracking_level_defaults));
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: [`/api/social-accounts/${account.id}`] });
     // The account page caches the same account under this key (by id and route param uuid if different).
-    queryClient.invalidateQueries({ queryKey: ["/api/social-accounts", account.id], exact: true });
+    queryClient.invalidateQueries({ queryKey: queryKeys.socialAccounts.detail(account.id), exact: true });
     if (uuid && uuid !== account.id) {
-      queryClient.invalidateQueries({ queryKey: ["/api/social-accounts", uuid], exact: true });
+      queryClient.invalidateQueries({ queryKey: queryKeys.socialAccounts.detail(uuid), exact: true });
     }
-    queryClient.invalidateQueries({ queryKey: [`/api/social-accounts/${account.id}/tracking-jobs`] });
+    queryClient.invalidateQueries({ queryKey: queryKeys.socialAccounts.trackingJobs(account.id) });
   };
   const patch = useMutation({
     mutationFn: (body: Record<string, unknown>) => apiRequest("PATCH", `/api/social-accounts/${account.id}`, body),

@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 import {
   Upload,
   FileSpreadsheet,
@@ -34,12 +36,7 @@ export function StageImportContacts() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("csv", file);
-      const res = await fetch("/api/import-csv", { method: "POST", body: formData });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to import CSV");
-      }
-      return res.json();
+      return apiJson<{ imported: number; errors?: number }>("POST", "/api/import-csv", formData);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
@@ -51,8 +48,8 @@ export function StageImportContacts() {
       });
       setSelectedCsvFile(null);
     },
-    onError: (err: any) => {
-      toast({ title: "Import Failed", description: err.message, variant: "destructive" });
+    onError: (err: unknown) => {
+      toast({ title: "Import Failed", description: getApiErrorMessage(err, "Failed to import CSV"), variant: "destructive" });
     },
   });
 
@@ -61,12 +58,7 @@ export function StageImportContacts() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("vcf", file);
-      const res = await fetch("/api/import-vcf", { method: "POST", body: formData });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to import VCF");
-      }
-      return res.json();
+      return apiJson<{ imported: number; errors?: number }>("POST", "/api/import-vcf", formData);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
@@ -78,8 +70,8 @@ export function StageImportContacts() {
       });
       setSelectedVcfFile(null);
     },
-    onError: (err: any) => {
-      toast({ title: "Import Failed", description: err.message, variant: "destructive" });
+    onError: (err: unknown) => {
+      toast({ title: "Import Failed", description: getApiErrorMessage(err, "Failed to import VCF"), variant: "destructive" });
     },
   });
 

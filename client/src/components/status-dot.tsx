@@ -1,15 +1,11 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useServiceStatuses, type ServiceHealth, type ServiceStatuses } from "@/hooks/use-service-statuses";
 
-type ServiceHealth = { ok: boolean; status: "online" | "degraded" | "offline" | "not_configured"; message: string };
-type CentrifugeHealth = ServiceHealth & { pullAgeMs: number | null; pushAgeMs: number | null };
-/** `centrifuge` is present only while Centrifuge is enabled. */
-export type ServiceStatuses = Record<"prm" | "s3" | "compute" | "stories", ServiceHealth> & { centrifuge?: CentrifugeHealth };
+export { useServiceStatuses, type ServiceStatuses };
 
-const POLL_INTERVAL_MS = 30_000;
 const ROWS = [
   ["prm", "PRM"],
   ["s3", "S3"],
@@ -17,16 +13,6 @@ const ROWS = [
   ["stories", "Stories"],
 ] as const;
 const COLOR = { online: "bg-green-500", issue: "bg-amber-500", down: "bg-red-600" };
-
-/** The status dot's poll; PrmS3StatusGuard reads the same query, so the page polls once. */
-export function useServiceStatuses(enabled: boolean) {
-  return useQuery<ServiceStatuses>({
-    queryKey: ["/api/status-dot"],
-    enabled,
-    refetchInterval: POLL_INTERVAL_MS,
-    refetchIntervalInBackground: false,
-  });
-}
 
 type Level = keyof typeof COLOR;
 const level = (s: ServiceHealth["status"]): Level => (s === "online" ? "online" : s === "offline" ? "down" : "issue");

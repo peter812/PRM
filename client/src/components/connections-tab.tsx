@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getInitials } from "@/lib/utils";
+import { normalizeHandle } from "@/lib/instagram";
 import { withImageSize } from "@shared/image-size";
 import {
   CONNECTION_KINDS,
@@ -88,7 +89,7 @@ export function ConnectionsTab({ socialAccountId }: { socialAccountId: string })
 
   const rows = useMemo(() => {
     if (!data) return [];
-    const q = filter.trim().toLowerCase().replace(/^@/, "");
+    const q = normalizeHandle(filter).toLowerCase();
     const matched = q
       ? data.connections.filter((c) => c.account.username.toLowerCase().includes(q) || c.account.nickname?.toLowerCase().includes(q))
       : data.connections;

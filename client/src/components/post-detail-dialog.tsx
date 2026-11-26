@@ -10,7 +10,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { formatDistanceToNow } from "date-fns";
 import type { SocialAccountPost, SocialPostCommentWithAccount } from "@shared/schema";
 import { safeJsonParse } from "@/lib/utils";
-import { postPosters } from "@/lib/instagram";
+import { instagramProfileUrl, postPosters } from "@/lib/instagram";
 import { withImageSize } from "@shared/image-size";
 import { Link } from "wouter";
 import { PostSummarySection } from "@/components/account-summary";
@@ -448,7 +448,7 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
                                 </Link>
                               ) : (
                                 <a
-                                  href={`https://www.instagram.com/${encodeURIComponent(comment.username)}/`}
+                                  href={instagramProfileUrl(comment.username)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="font-semibold text-foreground hover:underline"

@@ -6,6 +6,7 @@ import { ImportBackupDialog, type ImportBackupSource } from "@/components/import
 import { ConversationListPane } from "@/components/conversation-list-pane";
 import { ConversationThreadPane } from "@/components/conversation-thread-pane";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { queryKeys } from "@/lib/query-keys";
 import type { SocialAccountWithCurrentProfile } from "@shared/schema";
 
 interface MessagesTabProps {
@@ -28,7 +29,7 @@ export function MessagesTab({ personId, socialAccountId }: MessagesTabProps) {
 
 function AccountMessagesView({ socialAccountId }: { socialAccountId: string }) {
   const { data: account } = useQuery<SocialAccountWithCurrentProfile>({
-    queryKey: [`/api/social-accounts/${socialAccountId}`],
+    queryKey: queryKeys.socialAccounts.detail(socialAccountId),
   });
 
   return (
@@ -48,7 +49,7 @@ function AccountMessagesView({ socialAccountId }: { socialAccountId: string }) {
 
 function PersonMessagesView({ personId }: { personId: string }) {
   const { data: me } = useQuery<any>({ queryKey: ["/api/me"] });
-  const { data: person } = useQuery<any>({ queryKey: [`/api/people/${personId}`] });
+  const { data: person } = useQuery<any>({ queryKey: queryKeys.people.detail(personId) });
   const { data: allAccounts = [] } = useQuery<SocialAccountWithCurrentProfile[]>({
     queryKey: ["/api/social-accounts"],
   });

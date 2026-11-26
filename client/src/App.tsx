@@ -22,28 +22,10 @@ import { SettingsSidebar } from "@/components/settings-sidebar";
 import { StatsSidebar } from "@/components/stats-sidebar";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { withImageSize } from "@shared/image-size";
-
-const PersonDialog = lazy(() =>
-  import("@/components/person-dialog").then((m) => ({ default: m.PersonDialog }))
-);
-const SocialAccountDialog = lazy(() =>
-  import("@/components/social-account-dialog").then((m) => ({ default: m.SocialAccountDialog }))
-);
-const RelationshipDialog = lazy(() =>
-  import("@/components/relationship-dialog").then((m) => ({ default: m.RelationshipDialog }))
-);
-const DailyNoteModal = lazy(() =>
-  import("@/components/daily-note-modal").then((m) => ({ default: m.DailyNoteModal }))
-);
-const InteractionDialog = lazy(() =>
-  import("@/components/interaction-dialog").then((m) => ({ default: m.InteractionDialog }))
-);
-const AddNoteDialog = lazy(() =>
-  import("@/components/add-note-dialog").then((m) => ({ default: m.AddNoteDialog }))
-);
-const PhotoUploadDialog = lazy(() =>
-  import("@/components/photo-upload-dialog").then((m) => ({ default: m.PhotoUploadDialog }))
-);
+import { useTaskSSE } from "@/hooks/use-task-sse";
+import { AddDialogProvider } from "@/components/add-dialog-context";
+import { HeaderActionsProvider, HeaderActionsSlot } from "@/components/header-actions-context";
+import { queryKeys } from "@/lib/query-keys";
 
 const PeopleList = lazy(() => import("@/pages/people-list"));
 const PersonProfile = lazy(() => import("@/pages/person-profile"));
@@ -304,10 +286,11 @@ function Router() {
   );
 }
 
-function useInitialRoutePrefetch(location: string) {
+function useInitialRoutePrefetch(location: string, isAuthenticated: boolean) {
   useEffect(() => {
     if (location === "/" || location === "/people") {
       void import("@/pages/people-list");
+      if (!isAuthenticated) return;
       // Must match people-list's query key: TPS flags are only fetched for the details view.
       let includeTps = false;
       try { includeTps = localStorage.getItem("people-list-view-mode") === "details"; } catch {}
@@ -326,6 +309,7 @@ function useInitialRoutePrefetch(location: string) {
       // Fetch the page chunk and /api/me alongside the auth check instead of after it,
       // then warm the profile photo (the page's LCP element) as soon as its URL is known.
       void import("@/pages/me-profile");
+      if (!isAuthenticated) return;
       queryClient
         .fetchQuery<{ imageUrl?: string | null }>({ queryKey: ["/api/me"] })
         .then((me) => {
@@ -338,6 +322,7 @@ function useInitialRoutePrefetch(location: string) {
       const id = location.slice("/person/".length);
       if (!id || id.includes("/")) return;
       void import("@/pages/person-profile");
+      if (!isAuthenticated) return;
       queryClient
         .fetchQuery<{ imageUrl?: string | null }>({ queryKey: ["/api/people", id] })
         .then((person) => {
@@ -347,13 +332,17 @@ function useInitialRoutePrefetch(location: string) {
         .catch(() => {});
     } else if (location === "/social-accounts") {
       void import("@/pages/social-accounts-list");
+      if (!isAuthenticated) return;
       const searchStr = typeof window !== "undefined" ? window.location.search : "";
       const typeIdFromUrl = new URLSearchParams(searchStr).get("type") || "";
       void queryClient.prefetchInfiniteQuery({
-        queryKey: [
-          "/api/social-accounts/paginated",
-          { search: "", typeId: typeIdFromUrl, followsYou: true, interestLevel: "all" },
-        ],
+        queryKey: queryKeys.socialAccounts.paginated({
+          search: "",
+          typeId: typeIdFromUrl,
+          followsYou: true,
+          interestLevel: "all",
+          starredOnly: false,
+        }),
         queryFn: async ({ pageParam = 0 }) => {
           const params = new URLSearchParams();
           params.set("offset", String(pageParam));
@@ -379,33 +368,18 @@ function useInitialRoutePrefetch(location: string) {
         },
       });
     }
-  }, [location]);
+  }, [location, isAuthenticated]);
 }
 
 function AppLayout() {
   const [location, navigate] = useLocation();
   const { user } = useAuth();
-  const [isAddPersonDialogOpen, setIsAddPersonDialogOpen] = useState(false);
-  const [isAddSocialAccountDialogOpen, setIsAddSocialAccountDialogOpen] = useState(false);
-  const [isAddRelationshipDialogOpen, setIsAddRelationshipDialogOpen] = useState(false);
-  const [isAddDailyNoteDialogOpen, setIsAddDailyNoteDialogOpen] = useState(false);
-  const [isAddInteractionDialogOpen, setIsAddInteractionDialogOpen] = useState(false);
-  const [isAddNoteDialogOpen, setIsAddNoteDialogOpen] = useState(false);
-  const [isAddPhotoDialogOpen, setIsAddPhotoDialogOpen] = useState(false);
   // On mobile an active search takes the whole header row.
   const [isSearchActive, setIsSearchActive] = useState(false);
   const hideOnMobileSearch = isSearchActive ? "hidden md:flex" : "flex";
-  const addHandlers = {
-    onAddPerson: () => setIsAddPersonDialogOpen(true),
-    onAddSocialAccount: () => setIsAddSocialAccountDialogOpen(true),
-    onAddRelationship: () => setIsAddRelationshipDialogOpen(true),
-    onAddDailyNote: () => setIsAddDailyNoteDialogOpen(true),
-    onAddInteraction: () => setIsAddInteractionDialogOpen(true),
-    onAddNote: () => setIsAddNoteDialogOpen(true),
-    onAddPhoto: () => setIsAddPhotoDialogOpen(true),
-  };
   useThemeSync();
-  useInitialRoutePrefetch(location);
+  useTaskSSE(!!user);
+  useInitialRoutePrefetch(location, !!user);
   useExportNotifier();
   useSignedMediaRefresh();
   const isAuthPage = location === "/auth" || location === "/auth-direct";
@@ -447,97 +421,77 @@ function AppLayout() {
   }
 
   return (
-    <SidebarProvider style={style as React.CSSProperties}>
-      <div className="flex h-screen w-full">
-        {isSettingsPage ? (
-          <SettingsSidebar />
-        ) : isStatsPage ? (
-          <StatsSidebar backPath={lastNonSettingsPath} />
-        ) : (
-          <AppSidebar />
-        )}
-        <div className="flex flex-col flex-1 overflow-hidden">
-          <PrmS3StatusGuard enabled={!!user} />
-          <header className="flex items-center gap-3 px-3 py-2 border-b">
-            <div className={`${hideOnMobileSearch} items-center gap-2 min-w-0 shrink-0`}>
-              <SidebarTrigger data-testid="button-sidebar-toggle" />
+    <AddDialogProvider>
+      <HeaderActionsProvider>
+        <SidebarProvider style={style as React.CSSProperties}>
+          <div className="flex h-screen w-full">
+            {isSettingsPage ? (
+              <SettingsSidebar />
+            ) : isStatsPage ? (
+              <StatsSidebar backPath={lastNonSettingsPath} />
+            ) : (
+              <AppSidebar />
+            )}
+            <div className="flex flex-col flex-1 overflow-hidden">
+              <PrmS3StatusGuard enabled={!!user} />
+              <header className="flex items-center gap-3 px-3 py-2 border-b">
+                <div className={`${hideOnMobileSearch} items-center gap-2 min-w-0 shrink-0`}>
+                  <SidebarTrigger data-testid="button-sidebar-toggle" />
+                </div>
+                <div className="flex-1 min-w-0 flex justify-center">
+                  <GlobalSearch onActiveChange={setIsSearchActive} />
+                </div>
+                <HeaderActionsSlot
+                  className={`${hideOnMobileSearch} items-center gap-2 shrink-0`}
+                  data-testid="contextual-actions"
+                />
+                <div className={`${hideOnMobileSearch} items-center gap-1 shrink-0`}>
+                  {user && (
+                    <>
+                      {/* On mobile the add menu lives in the bottom nav. */}
+                      <UniversalAddButton className="hidden md:inline-flex" />
+                      <StatusDot />
+                      <div className="hidden md:flex items-center gap-1">
+                        {isSectionPage ? (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => navigate(lastNonSettingsPath)}
+                            data-testid="header-button-home"
+                          >
+                            <Home className="h-4 w-4" />
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => navigate("/settings")}
+                            data-testid="header-button-settings"
+                          >
+                            <Settings className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </header>
+              <main className="flex-1 overflow-hidden pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
+                <Router />
+              </main>
             </div>
-            <div className="flex-1 min-w-0 flex justify-center">
-              <GlobalSearch onActiveChange={setIsSearchActive} />
-            </div>
-            <div
-              id="header-contextual-actions"
-              className={`${hideOnMobileSearch} items-center gap-2 shrink-0`}
-              data-testid="contextual-actions"
-            />
-            <div className={`${hideOnMobileSearch} items-center gap-1 shrink-0`}>
-              {user && (
-                <>
-                  {/* On mobile the add menu lives in the bottom nav. */}
-                  <UniversalAddButton {...addHandlers} className="hidden md:inline-flex" />
-                  <StatusDot />
-                  <div className="hidden md:flex items-center gap-1">
-                    {isSectionPage ? (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        onClick={() => navigate(lastNonSettingsPath)}
-                        data-testid="header-button-home"
-                      >
-                        <Home className="h-4 w-4" />
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8"
-                        onClick={() => navigate("/settings")}
-                        data-testid="header-button-settings"
-                      >
-                        <Settings className="h-4 w-4" />
-                      </Button>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </header>
-          <main className="flex-1 overflow-hidden pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
-            <Router />
-          </main>
-        </div>
-      </div>
-      {user && (
-        <>
-          <MobileBottomNav {...addHandlers} />
-          <Suspense fallback={null}>
-            {isAddPersonDialogOpen && (
-              <PersonDialog open={isAddPersonDialogOpen} onOpenChange={setIsAddPersonDialogOpen} />
-            )}
-            {isAddSocialAccountDialogOpen && (
-              <SocialAccountDialog open={isAddSocialAccountDialogOpen} onOpenChange={setIsAddSocialAccountDialogOpen} />
-            )}
-            {isAddRelationshipDialogOpen && (
-              <RelationshipDialog open={isAddRelationshipDialogOpen} onOpenChange={setIsAddRelationshipDialogOpen} personId="" />
-            )}
-            {isAddDailyNoteDialogOpen && (
-              <DailyNoteModal open={isAddDailyNoteDialogOpen} onOpenChange={setIsAddDailyNoteDialogOpen} />
-            )}
-            {isAddInteractionDialogOpen && (
-              <InteractionDialog open={isAddInteractionDialogOpen} onOpenChange={setIsAddInteractionDialogOpen} />
-            )}
-            {isAddNoteDialogOpen && (
-              <AddNoteDialog open={isAddNoteDialogOpen} onOpenChange={setIsAddNoteDialogOpen} personId="" />
-            )}
-            {isAddPhotoDialogOpen && (
-              <PhotoUploadDialog open={isAddPhotoDialogOpen} onClose={() => setIsAddPhotoDialogOpen(false)} />
-            )}
-          </Suspense>
-          <TaskTrackerModal />
-        </>
-      )}
-    </SidebarProvider>
+          </div>
+          {user && (
+            <>
+              <MobileBottomNav />
+              <TaskTrackerModal />
+            </>
+          )}
+        </SidebarProvider>
+      </HeaderActionsProvider>
+    </AddDialogProvider>
   );
 }
 

@@ -44,6 +44,24 @@ export function ProtectedRoute({
     }
   }, [user, isLoading, ssoStatus, location]);
 
+  useEffect(() => {
+    if (isLoading || user || ssoStatusLoading) return;
+    if (ssoStatus?.enabled === 1 && ssoStatus?.autoSso === 1) return;
+
+    const currentPath = typeof window !== "undefined"
+      ? `${window.location.pathname}${window.location.search}${window.location.hash}`
+      : location;
+    const isNonHome = typeof window !== "undefined"
+      ? isNonHomePage(window.location.pathname)
+      : isNonHomePage(location);
+
+    if (isNonHome) {
+      setStoredReturnTo(currentPath);
+    } else {
+      clearStoredReturnTo();
+    }
+  }, [user, isLoading, ssoStatusLoading, ssoStatus, location]);
+
   if (isLoading || (!user && ssoStatusLoading)) {
     return (
       <Route path={path} nest={nest}>
@@ -77,7 +95,6 @@ export function ProtectedRoute({
       : isNonHomePage(location);
 
     if (isNonHome) {
-      setStoredReturnTo(currentPath);
       return (
         <Route path={path} nest={nest}>
           <Redirect to={`~/auth?returnTo=${encodeURIComponent(currentPath)}`} />
@@ -85,7 +102,6 @@ export function ProtectedRoute({
       );
     }
 
-    clearStoredReturnTo();
     return (
       <Route path={path} nest={nest}>
         <Redirect to="~/auth" />

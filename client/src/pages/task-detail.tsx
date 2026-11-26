@@ -1,41 +1,13 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRoute } from "wouter";
 import { Loader2, ChevronLeft, ImageIcon } from "lucide-react";
-import { format } from "date-fns";
 import type { Task, ImageTask } from "@shared/schema";
 import { Badge } from "@/components/ui/badge";
+import { PaginationBar } from "@/components/pagination-bar";
 import { imageDetailHref } from "@/lib/image-link";
-
-function formatDate(d: string | Date | null | undefined): string {
-  if (!d) return "—";
-  return format(new Date(d), "MMM d, yyyy HH:mm:ss");
-}
-
-function getTaskLabel(type: string): string {
-  switch (type) {
-    case "refresh_follower_count": return "Follower Count Refresh";
-    case "mass_refresh_follower_count": return "Mass Follower Count Refresh";
-    case "get_img": return "Image Download";
-    case "migrate_profile_image_tiers": return "Migrate Profile Image Tiers";
-    case "bake_image_variants": return "Bake Image Variants";
-    case "prm_s3_backup": return "PRM-S3 Backup";
-    case "import_social": return "Social Extraction Import";
-    case "import_instagram": return "Instagram Import";
-    case "import_instagram_backup": return "Instagram Backup Import";
-    case "import_sms": return "SMS Backup Import";
-    case "export_xml": return "XML Export";
-    case "import_xml": return "XML Import";
-    case "download_img_instagram": return "Download Instagram Image";
-    case "analyze_img_full": return "Analyze Image (Full)";
-    case "analyze_img_face": return "Analyze Image (Face)";
-    case "analyze_img_ocr": return "Analyze Image (OCR)";
-    case "transcribe_video": return "Transcribe Video";
-    case "analyze_img_metadata": return "Analyze Image (Metadata)";
-    case "analyze_img_llm": return "Analyze Image (LLM)";
-    case "convert_img": return "Convert Image";
-    default: return type;
-  }
-}
+import { formatTimestampWithSeconds } from "@/lib/format";
+import { getTaskLabel } from "@/lib/task-labels";
 
 const STATUS_COLORS: Record<string, string> = {
   pending: "bg-muted text-muted-foreground",
@@ -68,6 +40,7 @@ type ImageTasksResponse = {
 export default function TaskDetailPage() {
   const [, params] = useRoute("/task/:id");
   const id = params?.id;
+  const [subPage, setSubPage] = useState(1);
 
   const { data: task, isLoading: taskLoading, error: taskError } = useQuery<Task>({
     queryKey: [`/api/tasks/${id}`],
@@ -75,10 +48,14 @@ export default function TaskDetailPage() {
   });
 
   const { data: subTasksData, isLoading: subLoading } = useQuery<ImageTasksResponse>({
-    queryKey: ["/api/image-tasks", "parent", id],
+    queryKey: ["/api/image-tasks", "parent", id, subPage],
     queryFn: async () => {
-      const params = new URLSearchParams({ parentTaskId: id ?? "", limit: "100", page: "1" });
-      const res = await fetch(`/api/image-tasks?${params.toString()}`);
+      const searchParams = new URLSearchParams({
+        parentTaskId: id ?? "",
+        limit: "100",
+        page: String(subPage),
+      });
+      const res = await fetch(`/api/image-tasks?${searchParams.toString()}`);
       if (!res.ok) throw new Error("Failed to fetch sub-tasks");
       return res.json();
     },
@@ -154,15 +131,15 @@ export default function TaskDetailPage() {
         )}
         <div className="grid grid-cols-[160px_1fr] gap-3 py-2 border-b text-sm">
           <div className="text-muted-foreground">Created</div>
-          <div>{formatDate(task.createdAt)}</div>
+          <div>{formatTimestampWithSeconds(task.createdAt)}</div>
         </div>
         <div className="grid grid-cols-[160px_1fr] gap-3 py-2 border-b text-sm">
           <div className="text-muted-foreground">Started</div>
-          <div>{formatDate(task.startedAt)}</div>
+          <div>{formatTimestampWithSeconds(task.startedAt)}</div>
         </div>
         <div className="grid grid-cols-[160px_1fr] gap-3 py-2 text-sm">
           <div className="text-muted-foreground">Completed</div>
-          <div>{formatDate(task.completedAt)}</div>
+          <div>{formatTimestampWithSeconds(task.completedAt)}</div>
         </div>
       </div>
 
@@ -190,6 +167,7 @@ export default function TaskDetailPage() {
           No sub tasks for this task.
         </div>
       ) : (
+      <>
         <div className="border rounded-md overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -234,13 +212,24 @@ export default function TaskDetailPage() {
                       </Link>
                     ) : <span className="text-muted-foreground">—</span>}
                   </td>
-                  <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatDate(st.createdAt)}</td>
-                  <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatDate(st.completedAt)}</td>
+                  <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatTimestampWithSeconds(st.createdAt)}</td>
+                  <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{formatTimestampWithSeconds(st.completedAt)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        {subTasksData && (
+          <PaginationBar
+            page={subPage}
+            totalPages={subTasksData.totalPages}
+            totalItems={subTasksData.total}
+            itemLabel="sub tasks"
+            onPageChange={setSubPage}
+            className="mt-4"
+          />
+        )}
+      </>
       )}
     </div>
   );

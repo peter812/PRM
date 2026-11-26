@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ProviderModelPicker, type ModelSelection } from "@/components/provider-model-picker";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Database, CheckCircle2, Loader2, RefreshCw, AlertCircle, Sparkles, BookOpen, Square, Trash2 } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -279,6 +280,7 @@ function UniversalVectorizationSection() {
 
   // Toast once when a run we saw in progress finishes, then refresh the counts.
   const [wasRunning, setWasRunning] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"reset" | "delete" | null>(null);
   useEffect(() => {
     if (running) { setWasRunning(true); return; }
     if (!wasRunning || !progress) return;
@@ -523,11 +525,7 @@ function UniversalVectorizationSection() {
           )}
           <Button
             variant="outline"
-            onClick={() => {
-              if (confirm("Mark every entity and app knowledge chunk as not vectorized? Use this after switching to a new or emptied Qdrant instance.")) {
-                resetSyncMutation.mutate();
-              }
-            }}
+            onClick={() => setConfirmAction("reset")}
             disabled={resetSyncMutation.isPending || running}
             data-testid="button-reset-universal-sync"
           >
@@ -537,11 +535,7 @@ function UniversalVectorizationSection() {
           <Button
             variant="outline"
             className="text-destructive hover:text-destructive"
-            onClick={() => {
-              if (confirm("Delete ALL vectors? This drops the Super Search, daily notes and app knowledge collections in Qdrant. You'll need to run Vectorize Everything and Re-index App Knowledge Base again.")) {
-                deleteAllMutation.mutate();
-              }
-            }}
+            onClick={() => setConfirmAction("delete")}
             disabled={deleteAllMutation.isPending || running}
             data-testid="button-delete-all-vectors"
           >
@@ -556,6 +550,31 @@ function UniversalVectorizationSection() {
           <p className="text-xs text-muted-foreground">Enable universal vectorization to use Super Search.</p>
         )}
       </CardContent>
+      <ConfirmDialog
+        open={confirmAction === "reset"}
+        onOpenChange={(open) => { if (!open) setConfirmAction(null); }}
+        title="Reset vector sync?"
+        description="Mark every entity and app knowledge chunk as not vectorized? Use this after switching to a new or emptied Qdrant instance."
+        confirmLabel="Reset sync"
+        isPending={resetSyncMutation.isPending}
+        onConfirm={() => {
+          setConfirmAction(null);
+          resetSyncMutation.mutate();
+        }}
+      />
+      <ConfirmDialog
+        open={confirmAction === "delete"}
+        onOpenChange={(open) => { if (!open) setConfirmAction(null); }}
+        title="Delete ALL vectors?"
+        description="Delete ALL vectors? This drops the Super Search, daily notes and app knowledge collections in Qdrant. You'll need to run Vectorize Everything and Re-index App Knowledge Base again."
+        confirmLabel="Delete all"
+        variant="destructive"
+        isPending={deleteAllMutation.isPending}
+        onConfirm={() => {
+          setConfirmAction(null);
+          deleteAllMutation.mutate();
+        }}
+      />
     </Card>
   );
 }

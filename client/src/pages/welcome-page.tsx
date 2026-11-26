@@ -21,6 +21,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Redirect } from "wouter";
 import { useState } from "react";
 import { UnifiedSetupContent } from "@/components/unified-setup-dialog";
+import { useAuth } from "@/hooks/use-auth";
 
 const setupSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -79,10 +80,7 @@ export default function WelcomePage() {
   const [accountCreated, setAccountCreated] = useState(false);
   const [onboardingFinished, setOnboardingFinished] = useState(false);
 
-  const { data: currentUser } = useQuery({
-    queryKey: ["/api/user"],
-    retry: false,
-  });
+  const { user: currentUser } = useAuth();
 
   const { data: onboardingStatus } = useQuery<{ completed: boolean; dismissed: boolean }>({
     queryKey: ["/api/setup/onboarding-status"],

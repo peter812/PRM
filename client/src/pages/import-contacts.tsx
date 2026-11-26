@@ -6,6 +6,8 @@ import { Upload, FileText, AlertCircle, CheckCircle2, Contact } from "lucide-rea
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
+import { apiJson } from "@/lib/queryClient";
+import { getApiErrorMessage } from "@/lib/api-error";
 
 export default function ImportContactsPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -17,18 +19,7 @@ export default function ImportContactsPage() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("csv", file);
-
-      const response = await fetch("/api/import-csv", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to import CSV");
-      }
-
-      return response.json();
+      return apiJson<{ imported: number; errors: number }>("POST", "/api/import-csv", formData);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
@@ -49,7 +40,7 @@ export default function ImportContactsPage() {
     onError: (error: Error) => {
       toast({
         title: "Import Failed",
-        description: error.message,
+        description: getApiErrorMessage(error, "Failed to import CSV"),
         variant: "destructive",
       });
     },
@@ -59,18 +50,7 @@ export default function ImportContactsPage() {
     mutationFn: async (file: File) => {
       const formData = new FormData();
       formData.append("vcf", file);
-
-      const response = await fetch("/api/import-vcf", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Failed to import VCF");
-      }
-
-      return response.json();
+      return apiJson<{ imported: number; errors: number }>("POST", "/api/import-vcf", formData);
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/people"] });
@@ -91,7 +71,7 @@ export default function ImportContactsPage() {
     onError: (error: Error) => {
       toast({
         title: "Import Failed",
-        description: error.message,
+        description: getApiErrorMessage(error, "Failed to import VCF"),
         variant: "destructive",
       });
     },

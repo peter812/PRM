@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Copy, Loader2, PlugZap, Save, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, PlugZap, Save, Trash2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/copy-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { parseApiError } from "@/lib/api-error";
 
 /** GET /api/centrifuge/config. Never carries the private key. */
 export interface CentrifugeEndpointView {
@@ -50,19 +52,6 @@ interface EndpointBody {
 }
 
 export const CENTRIFUGE_CONFIG_KEY = ["/api/centrifuge/config"] as const;
-
-/** apiRequest throws `Error("<status>: <body>")`. Pulls the status, code and message back out. */
-function parseApiError(err: unknown): { status: number | null; code: string | null; message: string } {
-  const raw = err instanceof Error ? err.message : String(err);
-  const m = /^(\d{3}): ([\s\S]*)$/.exec(raw);
-  if (!m) return { status: null, code: null, message: raw };
-  try {
-    const body = JSON.parse(m[2]) as { code?: string; message?: string; details?: unknown };
-    return { status: Number(m[1]), code: body.code ?? null, message: body.message ?? body.code ?? m[2] };
-  } catch {
-    return { status: Number(m[1]), code: null, message: m[2] };
-  }
-}
 
 const secondsOf = (ms: number) => String(Math.round(ms / 1000));
 
@@ -194,16 +183,6 @@ export function EndpointSettingsCard() {
     if (b) testMutation.mutate(b);
   };
 
-  const copyPublicKey = async () => {
-    if (!cfg?.publicKey) return;
-    try {
-      await navigator.clipboard.writeText(cfg.publicKey);
-      toast({ title: "Public key copied" });
-    } catch {
-      toast({ title: "Couldn't copy", description: "Select the key and copy it by hand.", variant: "destructive" });
-    }
-  };
-
   if (isLoading || !cfg) {
     return (
       <Card>
@@ -333,9 +312,12 @@ export function EndpointSettingsCard() {
                 <code className="flex-1 truncate rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs" title={cfg.publicKey}>
                   {cfg.publicKey}
                 </code>
-                <Button type="button" variant="outline" size="icon" onClick={copyPublicKey} aria-label="Copy public key">
-                  <Copy className="h-4 w-4" />
-                </Button>
+                <CopyButton
+                  value={cfg.publicKey}
+                  variant="outline"
+                  aria-label="Copy public key"
+                  onCopied={() => toast({ title: "Public key copied" })}
+                />
               </div>
               <p className="text-xs text-muted-foreground">
                 Derived from the saved key. It should match the key registered for this instance on the Centrifuge
