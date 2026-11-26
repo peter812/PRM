@@ -15,10 +15,8 @@
 #   Database: localhost:5432
 #
 # NOTE: Uses port 5001 to avoid conflicts with native development (port 5000)
-#       and production docker-compose.yml
+#       and the production stack (docker-compose.prod.yml)
 # ============================================================
-
-version: '3.8'
 
 services:
   # PostgreSQL Database

@@ -1,56 +1,39 @@
-# Production Dockerfile for People Manager CRM
-# Use this for production deployments with optimized builds
+# Production Dockerfile for People Manager CRM (used by docker-compose.prod.yml)
 
-# Stage 1: Build the application
+# Stage 1: build the client (dist/public) and the server bundle (dist/index.js)
 FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Copy package files
+# The lockfile references file:vendor/*.tgz, so vendor/ must be present for npm ci
 COPY package*.json ./
-
-# Install all dependencies (including devDependencies for build)
+COPY vendor ./vendor
 RUN npm ci
 
-# Copy source code
 COPY . .
-
-# Build the application (frontend + backend)
 RUN npm run build
 
-# Stage 2: Production runtime
+# Stage 2: runtime
 FROM node:20-alpine AS production
 
+ENV NODE_ENV=production
 WORKDIR /app
 
-# Copy package files
 COPY package*.json ./
-
-# Install only production dependencies
+COPY vendor ./vendor
 RUN npm ci --omit=dev && npm cache clean --force
 
-# Copy built application from builder
 COPY --from=builder /app/dist ./dist
 
-# Copy necessary files
-COPY --from=builder /app/client/dist ./client/dist
+# Dirs the server writes under process.cwd(); compose mounts volumes over them.
+# prm-app-knowledge.csv is created by the server on first use, so /app must be writable too.
+RUN mkdir -p backups exports uploads && chown node:node . backups exports uploads
 
-# Create non-root user for security
-RUN addgroup -g 1001 -S nodejs && \
-    adduser -S nodejs -u 1001 && \
-    chown -R nodejs:nodejs /app
+USER node
 
-USER nodejs
-
-# Expose port
 EXPOSE 5000
 
-# Set production environment
-ENV NODE_ENV=production
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:5000/api/setup/status', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)}).on('error', () => process.exit(1))"
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:5000/api/setup/status', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
-
-# Start the application
 CMD ["node", "dist/index.js"]

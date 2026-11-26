@@ -52,16 +52,9 @@ app.use(compression({
   },
 }));
 
-// Tracking scan bundles can be up to 100MB; keep the high limit scoped to that route
-// while protecting all other endpoints with a safe 5MB default and no rawBody buffer duplication.
-const scanJsonParser = express.json({ limit: '100mb' });
-const defaultJsonParser = express.json({ limit: '5mb' });
-app.use((req, res, next) => {
-  if (req.method === "POST" && SCAN_UPLOAD.test(req.path)) {
-    return scanJsonParser(req, res, next);
-  }
-  return defaultJsonParser(req, res, next);
-});
+// Bodies are parsed before any route checks auth, so keep them small. Big uploads (scan
+// bundles, media) are multipart, which these skip; their routes read them after the token check.
+app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ limit: '5mb', extended: false }));
 
 // --- Upgrade #8 (partial): Request ID middleware ---

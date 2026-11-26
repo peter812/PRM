@@ -5,6 +5,7 @@ import {
   type AccountTypeSlug,
 } from "@centrifuge/protocol";
 import type { SocialAccount, SocialAccountPost } from "@shared/schema";
+import { sanitizeHttpUrl } from "../url-validation";
 
 const identity = (v: unknown) => v;
 
@@ -46,7 +47,13 @@ export const ACCOUNT_FIELDS: ReadonlyArray<{
   { prm: "nickname", cf: "nickname", toCf: identity, fromCf: identity },
   { prm: "bio", cf: "bio", toCf: identity, fromCf: identity },
   { prm: "location", cf: "location", toCf: identity, fromCf: identity },
-  { prm: "accountUrl", cf: "account_url", toCf: identity, fromCf: identity },
+  {
+    prm: "accountUrl",
+    cf: "account_url",
+    toCf: identity,
+    // Peers are untrusted: drop javascript:/data:/etc. so they never reach an href.
+    fromCf: (v) => sanitizeHttpUrl(typeof v === "string" ? v : null),
+  },
   { prm: "isPrivate", cf: "is_private", toCf: identity, fromCf: identity },
   { prm: "joinedAt", cf: "joined_at", toCf: dateToIso, fromCf: isoToDate },
   { prm: "followersCount", cf: "followers_count", toCf: identity, fromCf: identity },

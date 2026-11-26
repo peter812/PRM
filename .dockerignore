@@ -12,8 +12,8 @@ dist/
 
 # Environment files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Git
 .git/
@@ -62,5 +62,12 @@ migrations/
 
 # Docker files themselves
 Dockerfile
+Dockerfile.production
 .dockerignore
-docker-compose.yml
+docker-compose*.yml
+
+# Runtime data (may hold personal data / DB backups)
+backups/
+uploads/
+exports/
+graphify-out/

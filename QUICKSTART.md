@@ -70,7 +70,7 @@ On first visit, you'll be guided through creating your admin account.
 whatever `DATABASE_URL` points at.
 
 `start-prod.sh` / `start-prod.bat` brings up app + Whisper + Postgres in Docker
-(`docker-compose.yml`). The Whisper model (`WHISPER_MODEL` in `.env`) is
+(`docker-compose.prod.yml`). The Whisper model (`WHISPER_MODEL` in `.env`) is
 downloaded once, in the background, on first start.
 
 ---
@@ -288,7 +288,7 @@ Logs go to `.prm-dev\logs\` (`update-*.log` for the script, `app-*.log` for the 
 
 ## Production Deployment
 
-For production deployment with Docker, see [DOCKER.md](DOCKER.md) which uses `docker-compose.yml` with an external database.
+For production deployment with Docker, see [DOCKER.md](DOCKER.md) which uses `docker-compose.prod.yml` (`Dockerfile.production`, bundled Postgres and Whisper).
 
 ---
 

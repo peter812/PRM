@@ -32,6 +32,7 @@ import { useDebounce } from "@/hooks/use-debounce";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { queryKeys } from "@/lib/query-keys";
 import { cn, getInitials, isValidHexColor } from "@/lib/utils";
+import { safeUrl } from "@/lib/safe-url";
 import { SocialPlatformIcon } from "@/components/social-platform-icon";
 import { INSTAGRAM_TYPE_ID } from "@shared/constants";
 import type { SocialAccountWithCurrentProfile, Person, SocialAccountType } from "@shared/schema";
@@ -754,10 +755,12 @@ export default function SocialAccountsList() {
                             <Button
                               variant="ghost"
                               size="icon"
+                              disabled={!safeUrl(account.currentProfile?.accountUrl)}
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                window.open(account.currentProfile?.accountUrl ?? undefined, "_blank");
+                                const href = safeUrl(account.currentProfile?.accountUrl);
+                                if (href) window.open(href, "_blank", "noopener,noreferrer");
                               }}
                               data-testid={`button-goto-profile-${account.id}`}
                             >
@@ -891,10 +894,12 @@ export default function SocialAccountsList() {
                               variant="ghost"
                               size="icon"
                               className="h-8 w-8"
+                              disabled={!safeUrl(account.currentProfile?.accountUrl)}
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                window.open(account.currentProfile?.accountUrl ?? undefined, "_blank");
+                                const href = safeUrl(account.currentProfile?.accountUrl);
+                                if (href) window.open(href, "_blank", "noopener,noreferrer");
                               }}
                               data-testid={`button-goto-profile-${account.id}`}
                             >

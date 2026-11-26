@@ -7,7 +7,7 @@
  * (server/stories-scheduler.ts), and everything runs as system. A token
  * writes only to runs of the importer it was minted for.
  */
-import type { Express, Request, Response } from "express";
+import type { Express, NextFunction, Request, Response } from "express";
 import crypto from "crypto";
 import multer from "multer";
 import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
@@ -34,7 +34,7 @@ import { enqueuePostChanges, loadPostState, uploadPostMedia } from "../centrifug
 
 const INSTAGRAM_TYPE_ID = "00000000-0000-0000-0001-000000000001";
 // A story video (≤ 60 s) is usually 3–15 MB; the scraper skips anything over its own cap (50 MB by default).
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024, files: 2, fields: 10 } });
 
 export function storyPostId(storyPk: string): string {
   return generateDeterministicUuid(`instagram:story:${storyPk.trim()}`);
@@ -150,6 +150,11 @@ export async function authedRun(req: Request, res: Response): Promise<{ id: stri
   return run;
 }
 
+/** `authedRun` as middleware, ahead of multer: a request without a live run token is answered before its body is read. */
+export function requireRunToken(req: Request, res: Response, next: NextFunction) {
+  authedRun(req, res).then((run) => run && next(), next);
+}
+
 /**
  * The token's run, when it may write to run `runId`: its own, or another of
  * the same importer's (a run left undelivered goes out with the next run's
@@ -227,7 +232,7 @@ export async function existingStoryPks(pks: string[]): Promise<string[]> {
   return rows.map((r) => pkById.get(r.id)!);
 }
 
-/** Multipart fields a story arrives in. */
+/** Multipart fields a story arrives in. Put `requireRunToken` ahead of it. */
 export const storyUpload = upload.fields([{ name: "image", maxCount: 1 }, { name: "video", maxCount: 1 }]);
 
 /** A received file: a multer upload, or one read back from disk. */
@@ -463,7 +468,7 @@ export function registerStories(app: Express) {
   });
 
   // One story: multipart `meta` (json string) + `image` (+ optional `video`, the mp4 of a video story).
-  app.post("/api/v1/stories/runs/:runId/items", storyUpload, async (req, res) => {
+  app.post("/api/v1/stories/runs/:runId/items", requireRunToken, storyUpload, async (req, res) => {
     if (await authedRunFor(req, res, req.params.runId)) await storeStoryItem(req, res, { runId: req.params.runId, groupKind: "story_run" });
   });
 

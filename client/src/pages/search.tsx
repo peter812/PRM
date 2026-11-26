@@ -430,6 +430,7 @@ export default function SearchPage() {
   const rows = data ? SEARCH_ROWS.filter((row) => (data.rows[row]?.length ?? 0) > 0) : [];
 
   return (
+    <div className="h-full overflow-y-auto">
     <div className="mx-auto max-w-7xl p-4 md:p-6 space-y-5">
       <form
         className="flex gap-2"
@@ -521,6 +522,7 @@ export default function SearchPage() {
           ))}
         </div>
       )}
+    </div>
     </div>
   );
 }

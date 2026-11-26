@@ -66,7 +66,9 @@ export default function SmsSettingsPage() {
   }
 
   const dirty = KEYS.some((k) => (values[k]?.trim() ?? "") !== saved(settings, k));
-  const complete = FIELDS.every((f) => settings?.[f.key]);
+  // The server never returns the password, only whether one is saved.
+  const passwordSet = settings?.sms_gateway_password_set === "true";
+  const complete = FIELDS.every((f) => settings?.[f.key] || (f.type === "password" && passwordSet));
 
   return (
     <div className="container max-w-full py-3 md:py-8 px-4 md:pl-12 mx-auto md:mx-0 space-y-6">
@@ -89,7 +91,7 @@ export default function SmsSettingsPage() {
           <CardTitle className="text-base">Gateway</CardTitle>
           <CardDescription>
             Use the address, username and password shown in the app's Local Server panel. Messages look like{" "}
-            <code>instagram: frames.by.zero - deleted 4 posts</code>. Leave any box empty to turn SMS off.
+            <code>instagram: frames.by.zero - deleted 4 posts</code>. Clear the address to turn SMS off. Leave the password blank to keep the saved one.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -100,7 +102,7 @@ export default function SmsSettingsPage() {
                 id={f.key}
                 type={f.type}
                 autoComplete={f.type === "password" ? "new-password" : "off"}
-                placeholder={f.placeholder}
+                placeholder={f.type === "password" && passwordSet ? "Saved - type to replace" : f.placeholder}
                 value={values[f.key] ?? ""}
                 onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
               />

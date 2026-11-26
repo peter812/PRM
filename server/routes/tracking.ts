@@ -22,7 +22,7 @@ import { syncEntityInBackground } from "../vector-universal";
 import { photos, socialAccountPosts, socialAccountPostTags, socialPostComments, socialAccounts, storyImporters, storyScrapeRuns, trackingJobs, imageTaskGroups, instagramHighlights, instagramHighlightMemberships, nextHighlightColor, type SocialAccount, type TrackingJob, type HighlightWithStints } from "@shared/schema";
 import { TRACKING_KINDS, type TrackingKind } from "@shared/interest-level";
 import { generateDeterministicUuid } from "./social-media";
-import { authedRun, existingStoryPks, ingestStoryItem, runImageTaskGroup, storeStoryItem, storyMetaSchema, storyPostId, storyUpload, type Upload } from "./stories";
+import { authedRun, requireRunToken, existingStoryPks, ingestStoryItem, runImageTaskGroup, storeStoryItem, storyMetaSchema, storyPostId, storyUpload, type Upload } from "./stories";
 import { optionalHttpUrlSchema } from "../url-validation";
 import { kickManualTrackingJobs, manualImporter, rateLimitedUntil } from "../stories-scheduler";
 import { applySnapshot, recordPostsCapture, type CaptureScope } from "../social-account-history";
@@ -67,7 +67,8 @@ import {
   withPostChanges,
 } from "../centrifuge/post-commits";
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+// A post is at most 20 slides, each with an image and maybe a video; every route puts requireRunToken ahead of it.
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024, files: 41, fields: 10 } });
 
 export const postId = (pk: string) => generateDeterministicUuid(`instagram:post:${pk.trim()}`);
 
@@ -1065,7 +1066,7 @@ export function registerTracking(app: Express) {
   });
 
   // Profile info: multipart `meta` JSON + optional `image` (the 1080p picture).
-  app.post("/api/v1/tracking/jobs/:id/info", upload.single("image"), async (req, res) => {
+  app.post("/api/v1/tracking/jobs/:id/info", requireRunToken, upload.single("image"), async (req, res) => {
     try {
       const ctx = await jobFor(req, res);
       if (!ctx) return;
@@ -1132,7 +1133,7 @@ export function registerTracking(app: Express) {
   // (an older scraper sends one `video`, the first slide's).
   // On /tagged (tagged-posts-plan.md) it is stored under its poster and linked
   // to the tracked account, whose Tagged tab showed it.
-  app.post(["/api/v1/tracking/jobs/:id/posts", "/api/v1/tracking/jobs/:id/tagged"], upload.any(), async (req, res) => {
+  app.post(["/api/v1/tracking/jobs/:id/posts", "/api/v1/tracking/jobs/:id/tagged"], requireRunToken, upload.any(), async (req, res) => {
     try {
       const ctx = await jobFor(req, res);
       if (!ctx) return;
@@ -1166,13 +1167,13 @@ export function registerTracking(app: Express) {
   });
 
   // A highlighted story PRM didn't have: stored exactly as a story run's item.
-  app.post("/api/v1/tracking/jobs/:id/highlights/items", storyUpload, async (req, res) => {
+  app.post("/api/v1/tracking/jobs/:id/highlights/items", requireRunToken, storyUpload, async (req, res) => {
     const ctx = await jobFor(req, res);
     if (ctx) await storeStoryItem(req, res, { runId: ctx.job.runId, groupKind: "tracking_job", account: ctx.account });
   });
 
   // One set as the profile shows it now: multipart `meta` (+ a `cover` file, ignored).
-  app.post("/api/v1/tracking/jobs/:id/highlights", upload.any(), async (req, res) => {
+  app.post("/api/v1/tracking/jobs/:id/highlights", requireRunToken, upload.any(), async (req, res) => {
     try {
       const ctx = await jobFor(req, res);
       if (!ctx) return;

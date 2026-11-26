@@ -1,0 +1,98 @@
+# ============================================================
+# Production Stack - PostgreSQL + PRM (built image) + Whisper
+# ============================================================
+# Needs a .env file (copy .env.example). Required there:
+#   POSTGRES_PASSWORD, SESSION_SECRET
+# Optional: POSTGRES_USER, POSTGRES_DB (default "people"), WHISPER_MODEL.
+# DATABASE_URL is built from the POSTGRES_* values below, so a
+# DATABASE_URL in .env is ignored here. Use a URL-safe password
+# (letters/digits), since it is embedded in the connection URL.
+#
+# USAGE:
+#   Start:    docker compose -f docker-compose.prod.yml up -d --build
+#   Stop:     docker compose -f docker-compose.prod.yml down
+#   Logs:     docker compose -f docker-compose.prod.yml logs -f
+#
+# The database port is not published; the app reaches it over the
+# compose network. Session cookies are Secure in production, so put
+# the app behind HTTPS (plain http works only on localhost).
+# ============================================================
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-people}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-people}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      people_net:
+        ipv4_address: 10.5.0.10
+
+  people-manager:
+    build:
+      context: .
+      dockerfile: Dockerfile.production
+    container_name: people-manager-crm
+    ports:
+      - "5000:5000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-people}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-people}
+      # Whisper runs in this stack; overrides any localhost URL in .env
+      WHISPER_API_URL: http://whisper:8000
+      WHISPER_MODEL: ${WHISPER_MODEL:-Systran/faster-distil-whisper-small.en}
+    volumes:
+      - app_backups:/app/backups
+      - app_exports:/app/exports
+      - app_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      people_net:
+        ipv4_address: 10.5.0.11
+
+  whisper:
+    extends:
+      file: docker-compose.whisper.yml
+      service: whisper
+    networks:
+      people_net:
+        ipv4_address: 10.5.0.12
+
+  whisper-init:
+    extends:
+      file: docker-compose.whisper.yml
+      service: whisper-init
+    networks:
+      people_net:
+        ipv4_address: 10.5.0.13
+
+volumes:
+  postgres_data:
+  whisper_models:
+  app_backups:
+  app_exports:
+  app_uploads:
+
+networks:
+  people_net:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 10.5.0.0/24
+          gateway: 10.5.0.1

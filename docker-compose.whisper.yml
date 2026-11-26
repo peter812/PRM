@@ -2,7 +2,7 @@
 # Whisper (speech-to-text) server — speaches
 # ============================================================
 # OpenAI-compatible transcription API used by dictation and Describe Me.
-# Standalone for native development (./start-dev); docker-compose.yml
+# Standalone for native development (./start-dev); docker-compose.prod.yml
 # extends the same service for production.
 #
 #   Start:  docker compose -f docker-compose.whisper.yml up -d

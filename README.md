@@ -19,11 +19,13 @@ Get up and running in seconds:
 - clone the repo
 - generate key for PRM
 - connect S3 storage for images
-- add DB info (postgres)
+- copy `.env.example` to `.env` and set `POSTGRES_PASSWORD` and `SESSION_SECRET`
 
 ```
-docker compose up -d
+docker compose -f docker-compose.prod.yml up -d --build
 ```
+
+For a Docker dev environment (Vite, source mounted) use `docker compose -f docker-compose.dev.yml up -d`.
 
 ## Having issues? Want a feature?
 Add an issue in the github:

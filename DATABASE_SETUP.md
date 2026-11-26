@@ -49,7 +49,7 @@ If you prefer to set up manually:
 psql -h pbe.im -p 3306 -U people -d postgres
 ```
 
-When prompted, enter the password: `people812`
+When prompted, enter your database password.
 
 #### 2. Create the Database
 
@@ -77,7 +77,7 @@ If you want to use a different database name that already exists on your server:
 
 1. Update your `.env` file with the correct database name:
    ```env
-   DATABASE_URL=postgresql://people:people812@pbe.im:3306/your_existing_database
+   DATABASE_URL=postgresql://people:<password>@pbe.im:3306/your_existing_database
    ```
 
 2. Make sure the database exists on the server
@@ -126,7 +126,7 @@ npm run dev
 
 ### Docker
 ```bash
-docker-compose up
+docker compose -f docker-compose.prod.yml up -d --build
 ```
 
 The application will be available at `http://localhost:5000`
@@ -188,13 +188,13 @@ postgresql://username:password@host:port/database
 
 For this setup:
 ```
-postgresql://people:people812@pbe.im:3306/people_crm
+postgresql://people:<password>@pbe.im:3306/people_crm
 ```
 
 Components:
 - **Protocol**: `postgresql://`
 - **Username**: `people`
-- **Password**: `people812`
+- **Password**: `<password>`
 - **Host**: `pbe.im`
 - **Port**: `3306` (non-standard for PostgreSQL)
 - **Database**: `people_crm`
@@ -214,39 +214,11 @@ If running in Docker, you have two options:
 
 1. Create the database using the setup script or manually
 2. Run migrations: `npm run db:push`
-3. Start Docker: `docker-compose up`
+3. Start Docker: `docker compose -f docker-compose.prod.yml up -d --build`
 
-### Option B: Create Database from Inside Docker
+### Option B: Use the Bundled Postgres
 
-1. Start the container (it will fail initially):
-   ```bash
-   docker-compose up -d
-   ```
-
-2. Access the container shell:
-   ```bash
-   docker-compose exec people-manager sh
-   ```
-
-3. Install PostgreSQL client:
-   ```bash
-   apk add postgresql-client
-   ```
-
-4. Create the database:
-   ```bash
-   PGPASSWORD=people812 psql -h pbe.im -p 3306 -U people -d postgres -c "CREATE DATABASE people_crm;"
-   ```
-
-5. Run migrations:
-   ```bash
-   npm run db:push
-   ```
-
-6. Restart the container:
-   ```bash
-   docker-compose restart
-   ```
+`docker-compose.prod.yml` runs its own Postgres, which creates the `POSTGRES_DB` database on first start (credentials from `POSTGRES_*` in `.env`). The app initializes the schema itself when there are no users.
 
 ## Next Steps
 

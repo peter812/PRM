@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import type { AccountSnapshot } from "@centrifuge/protocol";
 import { socialAccountHistory, socialAccounts, type SocialAccount } from "@shared/schema";
 import { recordAccountProfileChanges } from "../social-account-history";
+import { sanitizeHttpUrl } from "../url-validation";
 import { applyAnalysisCurrent } from "./analysis/apply";
 import type { DbExec } from "./db-exec";
 import { ACCOUNT_FIELDS, slugToTypeId } from "./fields-map";
@@ -73,7 +74,7 @@ export async function applySnapshot(
       nickname: a.nickname,
       bio: a.bio,
       location: a.location,
-      accountUrl: a.accountUrl,
+      accountUrl: sanitizeHttpUrl(a.accountUrl),
       isPrivate: a.isPrivate,
       joinedAt: a.joinedAt ? new Date(a.joinedAt) : null,
       followersCount: a.followersCount ?? 0,

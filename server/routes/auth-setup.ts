@@ -1,6 +1,7 @@
 // Generated route module - auth-setup.ts
 import type { Express } from "express";
 import { SMS_SETTING_KEYS, sendSms } from "../sms";
+import { assertSafeServiceUrl } from "../ai/http";
 import { createServer, type Server } from "http";
 import { storage } from "../storage";
 import { describePhotoInBackground } from "../ai/describe";
@@ -1684,6 +1685,9 @@ export function registerRoutes(app: Express) {
         for (const key of keys) {
           settings[key] = await storage.getAppSetting(key);
         }
+        // Never send the SMS gateway password back; just say whether one is saved.
+        settings.sms_gateway_password_set = settings[SMS_SETTING_KEYS.password] ? "true" : null;
+        settings[SMS_SETTING_KEYS.password] = null;
         res.json(settings);
       } catch (error) {
         console.error("Error fetching settings:", error);
@@ -1691,11 +1695,50 @@ export function registerRoutes(app: Express) {
       }
     });
 
+    // Keys the settings UI writes through the generic endpoint. Everything else
+    // (service URLs, MCP/AI tool toggles, PIN, ...) has its own validated route.
+    const WRITABLE_SETTINGS = new Set<string>([
+      "experimental_demos_enabled",
+      "chrome_extension_id",
+      "chrome_extension_max_records",
+      "osint_auto_scan_enabled",
+      "osint_auto_scan_tools",
+      "osint_yearly_scan_enabled",
+      "tracking_level_defaults",
+      "tracking_skip_recent",
+      TRACKING_BIG_ACCOUNTS_NONE_KEY,
+      TRACKING_MENTIONS_CREATE_KEY,
+      TRACKING_MENTIONS_QUEUE_INFO_KEY,
+      "default_graph_view",
+      "search_priority",
+      "posts_comment_limit",
+      "posts_scan_limit",
+      "posts_download_videos",
+      "connection_strength",
+      "google_maps_api_key",
+      "google_maps_map_id",
+      "carto_api_key",
+      ...Object.values(SMS_SETTING_KEYS),
+    ]);
+
     app.post("/api/settings", requireAuth, async (req, res) => {
       try {
         const { key, value } = req.body;
         if (!key || typeof value !== "string") {
           return res.status(400).json({ error: "Invalid key or value" });
+        }
+        if (!WRITABLE_SETTINGS.has(key)) {
+          return res.status(400).json({ error: "Unknown or protected setting" });
+        }
+        // GET never returns the password, so a blank one means "unchanged".
+        if (key === SMS_SETTING_KEYS.password && !value) return res.json({ success: true });
+        // The server POSTs to the SMS gateway; same checks as other service URLs.
+        if (key === SMS_SETTING_KEYS.address && value.trim()) {
+          try {
+            await assertSafeServiceUrl(/^https?:\/\//i.test(value.trim()) ? value : `http://${value.trim()}`, "SMS gateway address");
+          } catch (e) {
+            return res.status(400).json({ error: (e as Error).message });
+          }
         }
         await storage.setAppSetting(key, value);
         if (key === TRACKING_BIG_ACCOUNTS_NONE_KEY) await applyBigAccountRule();

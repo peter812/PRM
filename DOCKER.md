@@ -69,6 +69,10 @@ npm run db:push --force
 
 ## Quick Start
 
+There are two compose files:
+- `docker-compose.prod.yml` - production: `Dockerfile.production`, `NODE_ENV=production`, Postgres + Whisper in the stack, named volumes, database port not published.
+- `docker-compose.dev.yml` - development: `Dockerfile` (Vite dev server, source mounted), self-contained config, app on port 5001.
+
 ### Option 1: Using Docker Compose (Recommended)
 
 1. **Create environment file:**
@@ -78,9 +82,8 @@ npm run db:push --force
 
 2. **Edit `.env` with your credentials:**
    ```env
-   DATABASE_URL=postgresql://people:people812@pbe.im:3306/people_crm
-   SESSION_SECRET=your-random-secret-key-here
-   NODE_ENV=development
+   POSTGRES_PASSWORD=<strong-url-safe-password>
+   SESSION_SECRET=<output of: openssl rand -base64 32>
    S3_ENDPOINT=https://hel1.your-objectstorage.com
    S3_BUCKET=your-bucket-name
    S3_ACCESS_KEY=your-access-key
@@ -89,8 +92,9 @@ npm run db:push --force
 
 3. **Build and run:**
    ```bash
-   docker-compose up -d
+   docker compose -f docker-compose.prod.yml up -d --build
    ```
+   The compose file builds `DATABASE_URL` from `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, so `DATABASE_URL` in `.env` is not used here.
 
 4. **Access the application:**
    Open your browser to `http://localhost:5000`
@@ -99,7 +103,7 @@ npm run db:push --force
 
 1. **Build the image:**
    ```bash
-   docker build -t people-manager-crm .
+   docker build -f Dockerfile.production -t people-manager-crm .
    ```
 
 2. **Run the container:**
@@ -134,7 +138,7 @@ docker run -d \
 
 ### Option B: Docker Compose Service
 
-Add Qdrant to your `docker-compose.yml`:
+Add Qdrant to `docker-compose.prod.yml`:
 
 ```yaml
   qdrant:
@@ -162,20 +166,20 @@ For detailed snippets and API examples, see the [Qdrant User Guide](Guides/qdran
 ### Docker Compose
 
 ```bash
-# Start the container
-docker-compose up -d
+# Start the stack
+docker compose -f docker-compose.prod.yml up -d
 
-# Stop the container
-docker-compose down
+# Stop the stack
+docker compose -f docker-compose.prod.yml down
 
 # View logs
-docker-compose logs -f
+docker compose -f docker-compose.prod.yml logs -f
 
-# Restart the container
-docker-compose restart
+# Restart the stack
+docker compose -f docker-compose.prod.yml restart
 
 # Rebuild and restart
-docker-compose up -d --build
+docker compose -f docker-compose.prod.yml up -d --build
 ```
 
 ### Docker CLI
@@ -248,7 +252,7 @@ Error checking setup status: error: database "people_crm" does not exist
 
 4. Restart Docker:
    ```bash
-   docker-compose restart
+   docker compose -f docker-compose.prod.yml restart
    ```
 
 See [DATABASE_SETUP.md](DATABASE_SETUP.md) for detailed instructions.
@@ -256,7 +260,7 @@ See [DATABASE_SETUP.md](DATABASE_SETUP.md) for detailed instructions.
 ### Container won't start
 ```bash
 # Check logs
-docker-compose logs
+docker compose -f docker-compose.prod.yml logs
 # or
 docker logs people-manager
 ```
@@ -268,24 +272,12 @@ If you see this error:
 Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite' imported from /app/dist/index.js
 ```
 
-**Cause**: This happens when `NODE_ENV` doesn't match the Dockerfile being used.
+**Cause**: An image built from older source. The server now loads `vite` only in development, so the production bundle does not import it.
 
-**Solution**:
-- For `NODE_ENV=development` → Use `Dockerfile` (default)
-- For `NODE_ENV=production` → Use `Dockerfile.production`
-
-Update `docker-compose.yml` if using production:
-```yaml
-services:
-  people-manager:
-    build:
-      dockerfile: Dockerfile.production  # Add this line
-```
-
-Or rebuild without cache:
+**Solution**: rebuild without cache:
 ```bash
-docker-compose build --no-cache
-docker-compose up
+docker compose -f docker-compose.prod.yml build --no-cache
+docker compose -f docker-compose.prod.yml up -d
 ```
 
 ### Database connection issues
@@ -302,7 +294,7 @@ If image uploads fail:
 4. Test S3 credentials outside Docker first
 
 ### Port already in use
-If port 5000 is taken, edit `docker-compose.yml`:
+If port 5000 is taken, edit `docker-compose.prod.yml`:
 ```yaml
 ports:
   - "3000:5000"  # Use port 3000 instead
@@ -330,7 +322,7 @@ docker inspect --format='{{.State.Health.Status}}' people-manager
 
 This project includes two Dockerfile options:
 
-### `Dockerfile` (Development - Default)
+### `Dockerfile` (Development, used by `docker-compose.dev.yml`)
 - **Use when**: `NODE_ENV=development`
 - **Features**:
   - Runs development server with hot reload
@@ -339,23 +331,18 @@ This project includes two Dockerfile options:
   - Source code mounted as volume for live updates
 - **Best for**: Development, testing, debugging
 
-### `Dockerfile.production` (Production)
+### `Dockerfile.production` (Production, used by `docker-compose.prod.yml`)
 - **Use when**: `NODE_ENV=production`
 - **Features**:
   - Multi-stage build for optimized image
   - Only production dependencies
   - Pre-built, bundled application
   - Smaller image size (~200MB)
-  - Non-root user for security
+  - Runs as the non-root `node` user
+  - `backups/`, `exports/` and `uploads/` are named volumes
 - **Best for**: Production deployments, staging environments
 
-To use the production Dockerfile, update `docker-compose.yml`:
-```yaml
-services:
-  people-manager:
-    build:
-      dockerfile: Dockerfile.production
-```
+Session cookies are `Secure` in production, so serve the app over HTTPS (a reverse proxy); plain http only works on `localhost`.
 
 ## Build Details
 

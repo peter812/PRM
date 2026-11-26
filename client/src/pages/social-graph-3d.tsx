@@ -52,6 +52,7 @@ import {
 import { GraphPalettePicker } from "@/components/graph-palette-picker";
 import { GraphResourceCache, applyRendererPerfSettings } from "@/lib/graph-three-resources";
 import { DenseGraphRenderer } from "@/lib/dense-graph-renderer";
+import { safeUrl } from "@/lib/safe-url";
 import { withImageSize } from "@shared/image-size";
 import GraphLayoutWorker from "@/lib/graph-layout.worker?worker";
 import type { LayoutRequest } from "@/lib/graph-layout.worker";
@@ -1782,17 +1783,17 @@ function SocialGraphContent({
                     </Badge>
                   </div>
                 )}
-                {selectedAccount.currentProfile?.accountUrl && (
+                {safeUrl(selectedAccount.currentProfile?.accountUrl) && (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground">URL</span>
                     <a
-                      href={selectedAccount.currentProfile?.accountUrl}
+                      href={safeUrl(selectedAccount.currentProfile?.accountUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-xs truncate max-w-[140px] underline"
                       data-testid="link-sidebar-url"
                     >
-                      {selectedAccount.currentProfile?.accountUrl.replace(/^https?:\/\//, '')}
+                      {selectedAccount.currentProfile?.accountUrl?.replace(/^https?:\/\//, '')}
                     </a>
                   </div>
                 )}

@@ -33,6 +33,7 @@ import {
   type ExtractAction,
 } from "@/lib/extension-bridge";
 import { getInitials, safeJsonParse } from "@/lib/utils";
+import { safeUrl } from "@/lib/safe-url";
 import { useMutation } from "@tanstack/react-query";
 import type { SocialAccountWithCurrentProfile, Person, SocialAccountType, SocialAccountPost, SocialAccountHistoryEntry, TrackingJob, PrimaryAddress } from "@shared/schema";
 import { withImageSize } from "@shared/image-size";
@@ -733,9 +734,10 @@ export default function SocialAccountProfile() {
     : null;
 
   const cleanUsername = account.username ? account.username.replace(/^@/, "") : "";
-  const directInstagramUrl = account.currentProfile?.accountUrl?.includes("instagram.com")
-    ? (account.currentProfile.accountUrl.startsWith("http") ? account.currentProfile.accountUrl : `https://${account.currentProfile.accountUrl}`)
-    : `https://www.instagram.com/${cleanUsername}/`;
+  const externalProfileUrl = safeUrl(account.currentProfile?.accountUrl);
+  const directInstagramUrl = (account.currentProfile?.accountUrl?.includes("instagram.com")
+    ? safeUrl(account.currentProfile.accountUrl.startsWith("http") ? account.currentProfile.accountUrl : `https://${account.currentProfile.accountUrl}`)
+    : undefined) ?? `https://www.instagram.com/${cleanUsername}/`;
 
 
   const formatDateTime = (dateInput: Date | string | null | undefined): string => {
@@ -916,8 +918,8 @@ export default function SocialAccountProfile() {
                 <AtSign className="h-4 w-4 mr-2" />
                 Change Username
               </DropdownMenuItem>
-              {account.currentProfile?.accountUrl && (
-                <DropdownMenuItem onClick={() => window.open(account.currentProfile?.accountUrl ?? undefined, "_blank")} data-testid="button-goto-profile">
+              {externalProfileUrl && (
+                <DropdownMenuItem onClick={() => window.open(externalProfileUrl, "_blank", "noopener,noreferrer")} data-testid="button-goto-profile">
                   <ExternalLink className="h-4 w-4 mr-2" />
                   {accountType?.name ? `See on ${accountType.name}` : "See on Platform"}
                 </DropdownMenuItem>
@@ -1473,19 +1475,19 @@ export default function SocialAccountProfile() {
                     )}
 
                     {/* External Profile Link */}
-                    {account.currentProfile?.accountUrl && (
+                    {externalProfileUrl && (
                       <div>
                         <span className="text-[10px] text-muted-foreground uppercase font-semibold block">External URL</span>
                         <div className="flex items-center gap-1.5 truncate mt-0.5">
                           <ExternalLink className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                           <a
-                            href={account.currentProfile.accountUrl}
+                            href={externalProfileUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="hover:underline truncate text-primary font-medium"
                             data-testid="link-external-account"
                           >
-                            {account.currentProfile.accountUrl.replace(/^https?:\/\/(www\.)?/, '')}
+                            {externalProfileUrl.replace(/^https?:\/\/(www\.)?/, '')}
                           </a>
                         </div>
                       </div>
