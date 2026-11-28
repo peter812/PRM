@@ -36,6 +36,7 @@ import {
   type PostMedia,
   type PostState,
 } from "./post-builder";
+import { isRateLimited } from "./rate-wait";
 import { mayPushAccount } from "./share";
 
 /** The protocol caps a commit at 5000 ops. */
@@ -682,6 +683,8 @@ export async function uploadMissingSlides(
       if (m) media.push(m);
       else failed++;
     } catch (err) {
+      // Rate-limited: let the caller wait and redo the post, rather than count the slide as lost.
+      if (isRateLimited(err)) throw err;
       failed++;
       logFailure(`resend of slide ${s.index} of post ${row.id} failed`, err);
     }

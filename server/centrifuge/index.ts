@@ -51,9 +51,9 @@ export async function startCentrifuge(): Promise<void> {
     startPullWorker();
     startMediaJobs();
     // One-time: send Centrifuge the pHash of pictures pushed before intents carried one. A no-op once done.
-    startPhashBackfill();
-    // One-time: re-send slides whose upload failed when the post was pushed. A no-op once done.
-    startSlideBackfill();
+    // Then, one-time: re-send slides whose upload failed when the post was pushed. A no-op once done.
+    // DECISION: run one after the other so the two sweeps don't share the rate budget at once.
+    startPhashBackfill(startSlideBackfill);
   } catch (err) {
     log(`[Centrifuge] failed to start workers: ${errMessage(err)}`);
   }

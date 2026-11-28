@@ -8,6 +8,7 @@ import { db } from "../db";
 import { log } from "../vite";
 import { getSendPolicy } from "./policies";
 import { enqueueMissingSlides, uploadMissingSlides } from "./post-commits";
+import { isRateLimited, withRateLimitRetry } from "./rate-wait";
 import { getState, setState } from "./state";
 
 export const SLIDE_BACKFILL_KEYS = {
@@ -16,7 +17,9 @@ export const SLIDE_BACKFILL_KEYS = {
 } as const;
 
 const PAGE = 100;
-const CONCURRENCY = 3;
+// One post at a time keeps this well under Centrifuge's per-instance rate limit (each slide is an
+// upload intent plus a PUT); a 429 is waited out and the post redone.
+const CONCURRENCY = 1;
 const SOURCE = "bootstrap";
 
 let running = false;
@@ -84,10 +87,12 @@ export async function runSlideBackfill(): Promise<SlideBackfillResult> {
         break;
       }
 
+      let rateLimited = false;
       await mapLimit(rows, CONCURRENCY, async ({ id }) => {
         try {
           // Uploads happen outside the transaction, as in bootstrap, so no row lock is held over the network.
-          const up = await uploadMissingSlides(db, id);
+          // A redo re-sends slides that already went through; Centrifuge answers those "exists".
+          const up = await withRateLimitRetry(() => uploadMissingSlides(db, id));
           if (!up) return;
           result.posts++;
           result.failed += up.failed;
@@ -95,10 +100,14 @@ export async function runSlideBackfill(): Promise<SlideBackfillResult> {
           await db.transaction((tx) => enqueueMissingSlides(tx, id, SOURCE, up.media));
           result.sent += up.media.length;
         } catch (err) {
+          if (isRateLimited(err)) rateLimited = true;
           result.failed++;
           log(`[Centrifuge slides] post ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       });
+
+      // Still turned away after waiting: keep the cursor so the next start redoes this page.
+      if (rateLimited) throw new Error("still rate-limited after waiting; will resume on next start");
 
       cursor = rows[rows.length - 1].id;
       await setState(SLIDE_BACKFILL_KEYS.cursor, cursor);
