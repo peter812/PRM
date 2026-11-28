@@ -3,6 +3,7 @@ import { stopBootstrapJob } from "./bootstrap-job";
 import { centrifugeConfigSource, centrifugeEnabled, getCentrifugeConfig } from "./config";
 import { clearHandshakeCache, getHandshake } from "./handshake";
 import { startMediaJobs, stopMediaJobs } from "./media-jobs";
+import { startPhashBackfill, stopPhashBackfill } from "./phash-backfill";
 import { startPullWorker, stopPullWorker } from "./pull-worker";
 import { startPushWorker, stopPushWorker } from "./push-worker";
 import { loadCentrifugeSettings, recordSyncedEndpoint } from "./settings";
@@ -48,6 +49,8 @@ export async function startCentrifuge(): Promise<void> {
     startPushWorker();
     startPullWorker();
     startMediaJobs();
+    // One-time: send Centrifuge the pHash of pictures pushed before intents carried one. A no-op once done.
+    startPhashBackfill();
   } catch (err) {
     log(`[Centrifuge] failed to start workers: ${errMessage(err)}`);
   }
@@ -60,6 +63,7 @@ export function stopCentrifuge(): void {
   stopPushWorker();
   stopPullWorker();
   stopMediaJobs();
+  stopPhashBackfill();
   clearHandshakeCache();
 }
 

@@ -14,14 +14,17 @@ import { db } from "../db";
 import {
   getPrmS3Client,
   getPrmS3Config,
+  getPrmS3ObjectBuffer,
   prmS3RefsInfo,
   redeemContentRef,
   RefError,
   refsEnabledFor,
   uploadMedia,
+  uploadPostImage,
   uploadProfileImage,
   type PrmS3Config,
 } from "../prm-s3";
+import { hasValidMagicBytes } from "../upload-names";
 import { bucketForKey, defaultBucket } from "../prm-s3-buckets";
 import { getImageDimensions, perceptualHash, tierOf } from "../profile-image";
 import { log } from "../vite";
@@ -46,19 +49,33 @@ type AcquiredMedia = {
 };
 
 const LOOP_INTERVAL_MS = 10_000;
-const CONCURRENCY = 4;
+/** Jobs taken per run. */
+const BATCH_SIZE = 100;
+/** Jobs copied at once within a run (jobs sharing a sha run one after another). */
+const CONCURRENCY = 6;
+/** A tick keeps taking full batches back to back for at most this long, so a backlog drains fast. */
+const DRAIN_BUDGET_MS = 5 * 60 * 1000;
 const MAX_ATTEMPTS = 8;
 const POST_DEFER_MS = 5 * 60 * 1000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
+/** How many jobs the last runMediaJobsOnce picked up; a full batch means more are waiting. */
+let lastBatchSize = 0;
+
+async function drainMediaJobs(): Promise<void> {
+  const until = Date.now() + DRAIN_BUDGET_MS;
+  do {
+    await runMediaJobsOnce(BATCH_SIZE);
+  } while (lastBatchSize >= BATCH_SIZE && timer && Date.now() < until);
+}
 
 export function startMediaJobs(): void {
   if (!centrifugeEnabled() || timer) return;
   timer = setInterval(() => {
     if (running) return;
     running = true;
-    void runMediaJobsOnce(CONCURRENCY)
+    void drainMediaJobs()
       .catch((err) => {
         log(`[Centrifuge media] worker error: ${err instanceof Error ? err.message : String(err)}`);
       })
@@ -101,6 +118,26 @@ function extFromContentType(contentType: string): string {
   if (contentType.includes("gif")) return "gif";
   if (contentType.includes("mp4")) return "mp4";
   return "jpg";
+}
+
+/**
+ * The type to store a downloaded file under: the response header without parameters, or, when that
+ * is missing or generic (application/octet-stream, binary/octet-stream), what the bytes say.
+ */
+function downloadedContentType(header: string | null, buf: Buffer): string {
+  const base = (header ?? "").split(";")[0].trim().toLowerCase();
+  if (base.startsWith("image/") || base.startsWith("video/") || base.startsWith("audio/")) {
+    return base === "image/jpg" ? "image/jpeg" : base;
+  }
+  if (buf.length >= 8 && buf[0] === 0x89 && buf.subarray(1, 4).toString("ascii") === "PNG") return "image/png";
+  if (buf.length >= 6 && buf.subarray(0, 3).toString("ascii") === "GIF") return "image/gif";
+  if (buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  if (hasValidMagicBytes("image", buf)) return buf[0] === 0xff ? "image/jpeg" : "image/heic";
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "video/webm";
+  if (hasValidMagicBytes("media", buf) && buf.subarray(4, 8).toString("ascii") === "ftyp") return "video/mp4";
+  return "image/jpeg";
 }
 
 function keyPrefixForTarget(target: MediaTarget): "profiles/" | "media/" {
@@ -171,6 +208,24 @@ function sanitizePhash(p: string | null | undefined): string | null {
 function normalizeMime(mime: string): string | null {
   const base = mime.split(";")[0].trim().toLowerCase();
   return REDEEMABLE_MIMES.has(base) ? base : null;
+}
+
+/**
+ * pHash of an object PRM just linked into its own bucket. Reads PRM's copy, not Centrifuge's.
+ * Null when the read or the hash fails; the row is kept and a later pass can fill it in.
+ */
+async function phashOfStoredCopy(location: string, refLabel: string): Promise<string | null> {
+  try {
+    const { buffer } = await getPrmS3ObjectBuffer(location);
+    return await perceptualHash(buffer);
+  } catch (err) {
+    log(
+      `[Centrifuge media] pHash of redeemed ${refLabel} failed, stored without one: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    return null;
+  }
 }
 
 async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -280,12 +335,9 @@ async function tryRedeemMissingRefs(
       log(`[Centrifuge media] ref ${refLabel} expired before use, falling back to download`);
       return;
     }
-    const phash = sanitizePhash(entry.phash);
-    if (!phash) {
-      // The byte path computes a pHash; a linked row must not end up without one (plan §6).
-      log(`[Centrifuge media] ref ${refLabel} has no pHash, falling back to download`);
-      return;
-    }
+    // Centrifuge only knows a pHash when the uploader sent one. Without it the ref is still
+    // redeemed, and the pHash is computed from PRM's own new copy below (plan §6).
+    const centrifugePhash = sanitizePhash(entry.phash);
     const target = targetBySha.get(sha)!;
     if (target.kind === "account_image" && !mime.startsWith("image/")) {
       log(`[Centrifuge media] ref ${refLabel} is not an image, falling back to download`);
@@ -295,6 +347,7 @@ async function tryRedeemMissingRefs(
     if (bucketForKey(cfg, key) !== bucket) return;
     try {
       const location = await redeemContentRef({ ref: entry.ref, key, sha256: sha, contentType: mime });
+      const phash = centrifugePhash ?? (mime.startsWith("image/") ? await phashOfStoredCopy(location, refLabel) : null);
       existingBySha.set(sha, {
         location,
         widthPx: sanitizeDimension(entry.width),
@@ -375,7 +428,7 @@ async function acquireMediaForJob(
     return null;
   }
 
-  const contentType = resp.headers.get("content-type") || "image/jpeg";
+  const contentType = downloadedContentType(resp.headers.get("content-type"), buf);
   const ext = extFromContentType(contentType);
   const dims = getImageDimensions(buf);
   const widthPx = dims?.width ?? null;
@@ -390,7 +443,10 @@ async function acquireMediaForJob(
   const cdnUrl =
     target.kind === "account_image"
       ? await uploadProfileImage(buf, `centrifuge_${job.sha256}.${ext}`, contentType)
-      : await uploadMedia(buf, `centrifuge_${job.sha256}.${ext}`, contentType);
+      : contentType.startsWith("image/")
+        ? // Post slides and highlight covers that are photos: uploadMedia only takes video/audio.
+          await uploadPostImage(buf, `centrifuge_${job.sha256}.${ext}`, contentType)
+        : await uploadMedia(buf, `centrifuge_${job.sha256}.${ext}`, contentType);
 
   const media: AcquiredMedia = { location: cdnUrl, widthPx, heightPx, perceptualHash: pHash };
   existingBySha.set(job.sha256, media);
@@ -485,6 +541,7 @@ export async function runMediaJobsOnce(limit = 100): Promise<number> {
     .orderBy(asc(centrifugeMediaJobs.id))
     .limit(limit);
 
+  lastBatchSize = jobs.length;
   if (jobs.length === 0) return 0;
 
   // Check which sha256s already exist locally in `photos`.
@@ -536,27 +593,37 @@ export async function runMediaJobsOnce(limit = 100): Promise<number> {
 
   let completed = 0;
 
+  // Jobs for the same sha go one after another, so the first download is reused by the rest.
+  const groups = new Map<string, MediaJobRow[]>();
   for (const job of jobs) {
-    const target = job.target as MediaTarget;
-    try {
-      const acquired = await acquireMediaForJob(job, target, existingBySha, urls);
-      if (!acquired) continue;
-      if (acquired.downloaded) {
-        downloadedCount += 1;
-      }
-
-      const persisted = await persistAndAttachMedia(job, target, acquired.media);
-      if (persisted) {
-        completed += 1;
-      }
-    } catch (err) {
-      await markFailedOrRetry(
-        job.id,
-        job.attempts,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+    const group = groups.get(job.sha256);
+    if (group) group.push(job);
+    else groups.set(job.sha256, [job]);
   }
+
+  await mapLimit(Array.from(groups.values()), CONCURRENCY, async (group) => {
+    for (const job of group) {
+      const target = job.target as MediaTarget;
+      try {
+        const acquired = await acquireMediaForJob(job, target, existingBySha, urls);
+        if (!acquired) continue;
+        if (acquired.downloaded) {
+          downloadedCount += 1;
+        }
+
+        const persisted = await persistAndAttachMedia(job, target, acquired.media);
+        if (persisted) {
+          completed += 1;
+        }
+      } catch (err) {
+        await markFailedOrRetry(
+          job.id,
+          job.attempts,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+  });
 
   if (missingShas.size > 0 || linkedCount + downloadedCount > 0) {
     log(`[Centrifuge media] linked ${linkedCount}, downloaded ${downloadedCount}, bytes saved ${bytesSaved}`);

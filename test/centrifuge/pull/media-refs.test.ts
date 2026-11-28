@@ -19,6 +19,7 @@ vi.mock("../../../server/prm-s3", async (importOriginal) => {
     ...actual,
     getPrmS3Config: vi.fn(),
     getPrmS3Client: vi.fn(),
+    getPrmS3ObjectBuffer: vi.fn(),
     prmS3RefsInfo: vi.fn(),
     redeemContentRef: vi.fn(),
     uploadProfileImage: vi.fn(),
@@ -257,7 +258,7 @@ describe("pull: media by content ref", () => {
     expect(prmS3.uploadProfileImage).toHaveBeenCalledTimes(1);
   });
 
-  it("downloads instead of redeeming an expired ref, an unsafe type, or a missing or malformed phash", async () => {
+  it("downloads instead of redeeming an expired ref or an unsafe type; redeems one without a usable phash", async () => {
     const f = fake!;
     const bytes = [1, 2, 3, 4, 5].map((n) => Buffer.from(`edge-${n}-${randomUUID()}`));
     const [expired, html, noHash, badHash, oddSize] = bytes.map(sha);
@@ -269,10 +270,21 @@ describe("pull: media by content ref", () => {
     f.mediaRefs.set(oddSize, entry(oddSize, { width: 0 }));
     for (const s of bytes.map(sha)) await queueMediaCopy({ sha256: s, target: profileTarget() });
 
+    // PRM's copy of a phash-less ref is read back to hash it; these bytes aren't an image, so the hash is null.
+    vi.mocked(prmS3.getPrmS3ObjectBuffer).mockImplementation(async () => ({
+      buffer: Buffer.from("not an image"),
+      mimeType: "image/jpeg",
+    }));
+
     expect(await runMediaJobsOnce()).toBe(5);
-    expect(prmS3.redeemContentRef).toHaveBeenCalledTimes(1);
-    expect(prmS3.redeemContentRef).toHaveBeenCalledWith(expect.objectContaining({ sha256: oddSize }));
-    expect(new Set(urlsRequests()[0].body.sha256s)).toEqual(new Set([expired, html, noHash, badHash]));
+    expect(prmS3.redeemContentRef).toHaveBeenCalledTimes(3);
+    for (const s of [noHash, badHash, oddSize]) {
+      expect(prmS3.redeemContentRef).toHaveBeenCalledWith(expect.objectContaining({ sha256: s }));
+    }
+    expect(prmS3.getPrmS3ObjectBuffer).toHaveBeenCalledTimes(2);
+    expect(new Set(urlsRequests()[0].body.sha256s)).toEqual(new Set([expired, html]));
+    const [hashless] = await db.select().from(photos).where(eq(photos.fileHash, noHash));
+    expect(hashless.perceptualHash).toBeNull();
 
     // A bad width is dropped rather than stored; the rest of the entry is still used.
     const [row] = await db.select().from(photos).where(eq(photos.fileHash, oddSize));
