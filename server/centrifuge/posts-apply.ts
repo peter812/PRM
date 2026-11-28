@@ -512,7 +512,10 @@ export async function attachPulledPostMedia(p: {
       .select({ content: socialAccountPosts.content })
       .from(socialAccountPosts)
       .where(eq(socialAccountPosts.id, p.postId))
-      .limit(1);
+      .limit(1)
+      // Slides of one post are copied in parallel: without the row lock, two read-modify-writes of
+      // `content` race and the later one drops the earlier slide.
+      .for("update");
     if (!post) return false;
     const content = parseJsonArray<string | null>(post.content);
     while (content.length <= p.index) content.push(null);
