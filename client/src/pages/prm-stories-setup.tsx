@@ -402,6 +402,14 @@ export default function PrmStoriesSetupPage() {
       queryClient.invalidateQueries({ queryKey: STORIES_SETUP_KEY });
     },
   });
+  // Opening the wizard pins it as started, so it stays in the menu once the service connects
+  // (step 1 is skipped when an importer already exists, so its button may never be pressed).
+  const setupState = setup?.state;
+  const setupNeeded = setup?.needed;
+  useEffect(() => {
+    if (setupNeeded && setupState === null) ackInstall.mutate();
+  }, [setupNeeded, setupState]);
+
   const complete = useMutation({
     mutationFn: () => apiRequest("POST", "/api/stories/setup/state", { state: "complete" }),
     onSuccess: async () => {

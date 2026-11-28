@@ -2,21 +2,17 @@ import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   accountSnapshotSchema,
-  highlightsResponseSchema,
-  postsPageResponseSchema,
   subscribeResponseSchema,
   type AccountSnapshot,
-  type HighlightsResponse,
-  type PostsPageResponse,
   type SubscribeResponse,
 } from "@centrifuge/protocol";
 import { centrifugeBlocklist, socialAccounts } from "@shared/schema";
 import { db } from "../db";
 import { applySnapshot } from "./apply-snapshot";
+import { backfillAccount } from "./backfill";
 import { isBlocked } from "./blocklist";
 import { centrifugeEnabled } from "./config";
 import { cfAccountId } from "./ids";
-import { applyHighlightSnapshots, applyPostSnapshots } from "./posts-apply";
 import { shareModeAllows } from "./share";
 import { STATE_KEYS, getState } from "./state";
 import { cfRequest } from "./transport";
@@ -120,28 +116,8 @@ export async function trackLocally(centrifugeId: string): Promise<string> {
     .set({ centrifugeSubscribed: true })
     .where(eq(socialAccounts.id, localId));
 
-  // Backfill posts (all pages, kind unset).
-  let cursor: string | undefined;
-  do {
-    const page = await cfRequest<PostsPageResponse>(
-      "GET",
-      `/v1/accounts/${encodeURIComponent(centrifugeId)}/posts`,
-      {
-        query: cursor ? { cursor } : undefined,
-        schema: postsPageResponseSchema as unknown as z.ZodType<PostsPageResponse>,
-      },
-    );
-    await db.transaction((tx) => applyPostSnapshots(tx, page, localId));
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
-
-  // Backfill highlights.
-  const highlights = await cfRequest<HighlightsResponse>(
-    "GET",
-    `/v1/accounts/${encodeURIComponent(centrifugeId)}/highlights`,
-    { schema: highlightsResponseSchema as unknown as z.ZodType<HighlightsResponse> },
-  );
-  await db.transaction((tx) => applyHighlightSnapshots(tx, highlights, localId));
+  // Everything Centrifuge already holds: posts and stories, highlights, and the older profile history.
+  await backfillAccount(centrifugeId, localId);
 
   return localId;
 }

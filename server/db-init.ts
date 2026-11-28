@@ -748,7 +748,7 @@ async function validateAndSyncSchema(): Promise<void> {
         run_every_days INTEGER NOT NULL DEFAULT 1,
         run_window TEXT NOT NULL DEFAULT '19:30-22:30',
         skip_day_probability REAL NOT NULL DEFAULT 0.08,
-        download_videos BOOLEAN NOT NULL DEFAULT false,
+        download_videos BOOLEAN NOT NULL DEFAULT true,
         unseen_only BOOLEAN NOT NULL DEFAULT false,
         run_now_unseen_only BOOLEAN NOT NULL DEFAULT false,
         next_run_at TIMESTAMP,

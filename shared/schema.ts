@@ -1328,7 +1328,7 @@ export const storyImporters = pgTable("story_importers", {
   runEveryDays: integer("run_every_days").notNull().default(1),
   runWindow: text("run_window").notNull().default("19:30-22:30"), // "HH:MM-HH:MM", PRM server local time
   skipDayProbability: real("skip_day_probability").notNull().default(0.08),
-  downloadVideos: boolean("download_videos").notNull().default(false),
+  downloadVideos: boolean("download_videos").notNull().default(true),
   unseenOnly: boolean("unseen_only").notNull().default(false), // auto runs skip stories this login already viewed
   runNowUnseenOnly: boolean("run_now_unseen_only").notNull().default(false), // the same for "Run now"; the page's checkbox, kept here
   nextRunAt: timestamp("next_run_at"), // the scheduler's only state per importer

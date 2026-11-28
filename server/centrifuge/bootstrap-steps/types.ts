@@ -1,5 +1,5 @@
 export interface StepResult {
-  step: 1 | 2 | 3 | 4;
+  step: 1 | 2 | 3 | 4 | 5;
   done: number;
   skipped: number;
   failed: number;
@@ -23,5 +23,6 @@ export const BOOTSTRAP_KEYS = {
   step2Cursor: "bootstrap_step2_cursor",
   step3Done: "bootstrap_step3_done",
   step4Cursor: "bootstrap_step4_cursor",
+  step5Cursor: "bootstrap_step5_cursor",
   progress: "bootstrap_progress",
 } as const;

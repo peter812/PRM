@@ -7,25 +7,25 @@ const importExportSections = [
     title: "Backups",
     description: "View past backups, create new backups, restore from backups, upload backup files, and rename or delete backups.",
     icon: Archive,
-    url: "/settings/import-export/backups",
+    url: "/import-export/backups",
   },
   {
     title: "Contacts",
     description: "Import people from a Google Contacts CSV export. Names, emails, phone numbers, and tags are automatically parsed and added to your contact list.",
     icon: Users,
-    url: "/settings/import-export/contacts",
+    url: "/import-export/contacts",
   },
   {
     title: "Messages",
     description: "Import SMS, MMS, and RCS conversations from an SMS Backup & Restore XML export. Threads are matched to people by phone number.",
     icon: MessageSquare,
-    url: "/settings/import-export/messages",
+    url: "/import-export/messages",
   },
   {
     title: "Extension Imports",
     description: "Searchable history of browser extension scraped payloads, CSV downloads, and ingested social accounts.",
     icon: Chrome,
-    url: "/settings/import-export/extension-imports",
+    url: "/import-export/extension-imports",
   },
 ];
 

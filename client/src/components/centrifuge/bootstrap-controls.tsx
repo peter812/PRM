@@ -21,8 +21,8 @@ function progressLine(status: CentrifugeStatus): string | null {
   const p = status.bootstrap;
   if (!p) return null;
   if (p.finishedAt) return `Bootstrap finished ${new Date(p.finishedAt).toLocaleString()}`;
-  if (p.total > 0) return `Bootstrap: step ${p.step} of 4 · ${p.done.toLocaleString()} / ${p.total.toLocaleString()}`;
-  return `Bootstrap: step ${p.step} of 4`;
+  if (p.total > 0) return `Bootstrap: step ${p.step} of 5 · ${p.done.toLocaleString()} / ${p.total.toLocaleString()}`;
+  return `Bootstrap: step ${p.step} of 5`;
 }
 
 /** Sync card section: starts, stops and restarts the bootstrap that runs inside PRM (sub-plan 26). */

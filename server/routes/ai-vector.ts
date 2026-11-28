@@ -2379,12 +2379,7 @@ export function registerRoutes(app: Express) {
     });
   
   
-    // Transcribe a recorded audio clip to text. Uses PRM-Compute's built-in
-    // Whisper (/api/whisper) when it is connected; otherwise forwards to a
-    // configured OpenAI-compatible transcription endpoint (whisper.cpp
-    // whisper-server, faster-whisper / speaches, etc.). That URL and model come
-    // from Intelligence settings, else WHISPER_API_URL / WHISPER_MODEL (set by
-    // docker-compose for the bundled speaches container).
+    // Speech-to-text runs only on PRM-Compute's built-in Whisper (/api/whisper).
     // Send an uploaded clip to PRM-Compute's Whisper. Resolves null when
     // PRM-Compute isn't connected; rejects with { status, error } otherwise.
     const transcribeWithCompute = async (
@@ -2426,60 +2421,12 @@ export function registerRoutes(app: Express) {
 
         try {
           const result = await transcribeWithCompute(req.file);
-          if (result) return res.json({ text: result.text ?? "" });
+          if (!result) {
+            return res.status(400).json({ error: "No speech-to-text available. Connect PRM-Compute in Recognition settings." });
+          }
+          return res.json({ text: result.text ?? "" });
         } catch (err: any) {
           return res.status(err.status ?? 502).json({ error: err.error ?? err.message });
-        }
-
-        const apiUrl = (await storage.getAppSetting("whisper_api_url")) || process.env.WHISPER_API_URL || "";
-        if (!apiUrl.trim()) {
-          return res.status(400).json({ error: "No speech-to-text available. Connect PRM-Compute in Recognition settings, or set a Whisper server URL in Intelligence settings." });
-        }
-
-        const base = apiUrl.replace(/\/+$/, "");
-        const model = ((await storage.getAppSetting("whisper_model")) || process.env.WHISPER_MODEL || "").trim() || "whisper-1";
-
-        const headers: Record<string, string> = {};
-        const authRequired = (await storage.getAppSetting("whisper_auth_required")) === "true";
-        if (authRequired) {
-          const username = (await storage.getAppSetting("whisper_username")) ?? "";
-          const password = (await storage.getAppSetting("whisper_password")) ?? "";
-          headers["Authorization"] = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
-        }
-
-        // Build multipart body; do NOT set Content-Type manually so fetch adds the boundary.
-        const form = new FormData();
-        form.append(
-          "file",
-          new Blob([req.file.buffer], { type: req.file.mimetype || "audio/webm" }),
-          req.file.originalname || "audio.webm",
-        );
-        form.append("model", model);
-        form.append("response_format", "json");
-
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 120000);
-        try {
-          const resp = await fetch(`${base}/v1/audio/transcriptions`, {
-            method: "POST",
-            headers,
-            body: form,
-            signal: controller.signal,
-          });
-          clearTimeout(timeout);
-          if (!resp.ok) {
-            const text = await resp.text();
-            return res.status(502).json({ error: `Whisper server returned ${resp.status}: ${text.slice(0, 200)}` });
-          }
-          const data = await resp.json() as { text?: string; error?: string };
-          if (data.error) return res.status(502).json({ error: data.error });
-          res.json({ text: data.text ?? "" });
-        } catch (err: any) {
-          clearTimeout(timeout);
-          if (err.name === "AbortError") {
-            return res.status(504).json({ error: "Transcription timed out after 120 seconds." });
-          }
-          return res.status(502).json({ error: `Failed to reach Whisper server: ${err.message}` });
         }
       } catch (error: any) {
         res.status(500).json({ error: error.message });

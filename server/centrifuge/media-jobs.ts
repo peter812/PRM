@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { CreateBucketCommand, HeadBucketCommand } from "@aws-sdk/client-s3";
 import {
@@ -9,7 +9,7 @@ import {
   type MediaRefsResponse,
   type MediaUrlsResponse,
 } from "@centrifuge/protocol";
-import { centrifugeMediaJobs, photos, socialAccounts } from "@shared/schema";
+import { centrifugeMediaJobs, photos, socialAccountHistory, socialAccounts } from "@shared/schema";
 import { db } from "../db";
 import {
   getPrmS3Client,
@@ -31,7 +31,8 @@ import { attachPulledHighlightCover, attachPulledPostMedia } from "./posts-apply
 import { CentrifugeHttpError, cfRequest } from "./transport";
 
 export type MediaTarget =
-  | { kind: "account_image"; accountId: string; isCurrent: boolean }
+  /** historyId: a backfilled history row whose previousImageUrl waits on this copy. */
+  | { kind: "account_image"; accountId: string; isCurrent: boolean; historyId?: string }
   | { kind: "post_media"; postId: string; index: number }
   | { kind: "highlight_cover"; highlightId: string };
 
@@ -428,6 +429,12 @@ async function persistAndAttachMedia(
           isHqImage: tier === "hq",
         })
         .where(eq(socialAccounts.id, target.accountId));
+    }
+    if (target.historyId) {
+      await db
+        .update(socialAccountHistory)
+        .set({ previousImageUrl: cdnUrl })
+        .where(and(eq(socialAccountHistory.id, target.historyId), isNull(socialAccountHistory.previousImageUrl)));
     }
   } else if (target.kind === "post_media") {
     const attached = await attachPulledPostMedia({

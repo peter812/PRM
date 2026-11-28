@@ -1,5 +1,5 @@
 // Bootstrap steps 1 and 2 (sub-plan 26): load the accounts PRM already holds into Centrifuge.
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import {
   centrifugeOutbox,
   instagramHighlights,
@@ -92,6 +92,9 @@ async function picturesOf(tx: DbExec, row: SocialAccount): Promise<Picture[]> {
       and(
         eq(socialAccountHistory.socialAccountId, row.id),
         sql`'image' = ANY(${socialAccountHistory.profileFieldsChanged})`,
+        // DECISION: only pictures this PRM saw itself. Pulled and backfilled rows are Centrifuge's own
+        // history, and re-pushing them stamped with local times could make an old picture look newer.
+        ne(socialAccountHistory.origin, "remote"),
       ),
     )
     .orderBy(asc(socialAccountHistory.detectedAt));

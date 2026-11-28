@@ -70,7 +70,7 @@ npm run db:push --force
 ## Quick Start
 
 There are two compose files:
-- `docker-compose.prod.yml` - production: `Dockerfile.production`, `NODE_ENV=production`, Postgres + Whisper in the stack, named volumes, database port not published.
+- `docker-compose.prod.yml` - production: `Dockerfile.production`, `NODE_ENV=production`, Postgres in the stack, named volumes, database port not published.
 - `docker-compose.dev.yml` - development: `Dockerfile` (Vite dev server, source mounted), self-contained config, app on port 5001.
 
 ### Option 1: Using Docker Compose (Recommended)

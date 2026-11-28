@@ -166,7 +166,7 @@ export function isMetadataUrl(url: string): boolean {
 }
 
 /**
- * Validate a user-configured service URL (Whisper, PRM-Compute, AI provider):
+ * Validate a user-configured service URL (PRM-Compute, AI provider):
  * requires http:// or https://, blocks cloud metadata hostnames/IPs (including
  * IPv4-mapped IPv6 and hex/decimal IPv4 forms), and checks DNS resolution
  * against metadata IPs. Private/LAN IPs are allowed for self-hosted services.

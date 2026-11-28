@@ -69,7 +69,8 @@ const EMPTY_STORY_RUNS: StoryRun[] = [];
 
 export function TaskTrackerModal() {
   const { toast } = useToast();
-  const [minimized, setMinimized] = useState(false);
+  // Opens only when the bubble is clicked
+  const [minimized, setMinimized] = useState(true);
   const showScheduled = useShowScheduledTasks();
   const [trackedTasks, setTrackedTasks] = useState<Record<string, TrackedTask>>({});
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(new Set());
@@ -105,7 +106,6 @@ export function TaskTrackerModal() {
 
   // Merge backend queries into local display state
   useEffect(() => {
-    let hasNewActiveTask = false;
     const timeoutsToSchedule: string[] = [];
 
     // Computed synchronously from the last render (not in a setState updater, which React may defer)
@@ -122,7 +122,6 @@ export function TaskTrackerModal() {
 
       // Track if active, or if it was tracked before and just finished
       if (!isActive(t.status) && !prevTask) return;
-      if (!prevTask && isActive(t.status)) hasNewActiveTask = true;
 
       if (!prevTask || prevTask.status !== t.status || prevTask.name !== t.name || prevTask.sub !== t.sub) {
         changed = true;
@@ -175,10 +174,6 @@ export function TaskTrackerModal() {
     }
 
     if (changed) setTrackedTasks(next);
-
-    if (hasNewActiveTask) {
-      setMinimized(false);
-    }
 
     // Not cleared on re-run: the next poll would otherwise cancel the hide before it fires
     if (timeoutsToSchedule.length > 0) {

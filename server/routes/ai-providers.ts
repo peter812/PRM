@@ -22,7 +22,8 @@ import {
   type AiTask,
 } from "../ai/provider";
 import { describeImage } from "../ai/describe";
-import { assertSafeServiceUrl, postJson } from "../ai/http";
+import { postJson } from "../ai/http";
+import { getComputeConnection } from "../recognition";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
@@ -206,17 +207,11 @@ export function registerRoutes(app: Express): void {
       const selections = Object.fromEntries(
         await Promise.all(SETTINGS_TASKS.map(async (t) => [t, await getTaskSelection(t)] as const)),
       );
-      const whisperApiUrl = (await get("whisper_api_url")) || process.env.WHISPER_API_URL || "";
-      const whisperModel = (await get("whisper_model")) || process.env.WHISPER_MODEL || "";
-      // Dictation goes to PRM-Compute's built-in Whisper when it is connected,
-      // else to the external OpenAI-compatible server above.
-      const computeConnected = !!(await get("prm_face_api_url")) && !!(await get("prm_face_api_key"));
+      // Dictation runs only on PRM-Compute's built-in Whisper.
       res.json({
         autoDescribeImages: (await get("ai_auto_describe_images")) === "true",
         ...selections,
-        whisperApiUrl,
-        whisperModel,
-        whisperSource: computeConnected ? "prm-compute" : whisperApiUrl.trim() ? "external" : null,
+        whisperSource: (await getComputeConnection()) ? "prm-compute" : null,
       });
     } catch (error) {
       sendError(res, error);
@@ -227,26 +222,12 @@ export function registerRoutes(app: Express): void {
     try {
       const body = z.object({
         autoDescribeImages: z.boolean().optional(),
-        whisperApiUrl: z.string().optional(),
-        whisperModel: z.string().optional(),
         vision: selectionSchema.optional(),
         text: selectionSchema.optional(),
         events: selectionSchema.optional(),
         sexGuess: selectionSchema.optional(),
       }).parse(req.body ?? {});
       if (body.autoDescribeImages !== undefined) await storage.setAppSetting("ai_auto_describe_images", String(body.autoDescribeImages));
-      if (body.whisperApiUrl !== undefined) {
-        const trimmedWhisperUrl = body.whisperApiUrl.trim();
-        if (trimmedWhisperUrl) {
-          try {
-            await assertSafeServiceUrl(trimmedWhisperUrl, "Whisper API URL");
-          } catch (err: any) {
-            return res.status(400).json({ error: err?.message ?? "Invalid Whisper API URL" });
-          }
-        }
-        await storage.setAppSetting("whisper_api_url", trimmedWhisperUrl);
-      }
-      if (body.whisperModel !== undefined) await storage.setAppSetting("whisper_model", body.whisperModel.trim());
       for (const task of SETTINGS_TASKS) {
         const sel = body[task];
         if (sel) await setTaskSelection(task, sel);

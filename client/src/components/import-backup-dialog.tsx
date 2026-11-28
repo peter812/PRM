@@ -124,7 +124,7 @@ export function ImportBackupDialog({ open, onOpenChange, source, filters: extern
       });
       onOpenChange(false);
       setFile(null);
-      navigate(`/settings/task/${task.id}`);
+      navigate(`~/settings/task/${task.id}`);
     },
     onError: (error: any) => {
       toast({

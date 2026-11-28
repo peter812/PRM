@@ -5,6 +5,7 @@ import { centrifugeEnabled } from "./config";
 import { getState, setState } from "./state";
 import { runAccountStep, runTypeMigration } from "./bootstrap-steps/accounts";
 import { runAnalysisStep } from "./bootstrap-steps/analysis";
+import { runBackfillStep } from "./bootstrap-steps/backfill";
 import { runSubscribeStep } from "./bootstrap-steps/subscribe";
 import { BOOTSTRAP_KEYS, type StepContext, type StepResult } from "./bootstrap-steps/types";
 
@@ -31,11 +32,13 @@ export class BootstrapBusyError extends Error {
  */
 const BOOTSTRAP_LOCK_KEY = "4847634957311693652";
 
-const RUNNERS: Record<1 | 2 | 3 | 4, (ctx: StepContext) => Promise<StepResult>> = {
+const RUNNERS: Record<1 | 2 | 3 | 4 | 5, (ctx: StepContext) => Promise<StepResult>> = {
   1: runTypeMigration,
   2: runAccountStep,
   3: runSubscribeStep,
   4: runAnalysisStep,
+  // After step 3, which subscribes the accounts whose older history this pulls.
+  5: runBackfillStep,
 };
 
 /** Markers that say a step already finished; a step with one is skipped unless `restart`. */
@@ -104,7 +107,7 @@ export async function runBootstrap(
   if (!centrifugeEnabled()) throw new Error("Centrifuge is disabled");
   const log = opts.log ?? ((s: string) => console.log(s));
   const shouldStop = opts.shouldStop ?? (() => false);
-  const steps = (opts.steps ?? [1, 2, 3, 4]).filter((s): s is 1 | 2 | 3 | 4 => s in RUNNERS).sort();
+  const steps = (opts.steps ?? [1, 2, 3, 4, 5]).filter((s): s is 1 | 2 | 3 | 4 | 5 => s in RUNNERS).sort();
 
   return withBootstrapLock(async () => {
     if (opts.restart) {

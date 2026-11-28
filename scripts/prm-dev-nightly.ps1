@@ -113,24 +113,6 @@ function Stop-Prm {
   for ($i = 0; $i -lt 15 -and (Get-PortOwner $port); $i++) { Start-Sleep -Seconds 1 }
 }
 
-function Start-Whisper {
-  if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-    Write-Log 'WARN docker not found; skipping Whisper (dictation will not work)'
-    return
-  }
-  # The compose file pins container_name prm-whisper, so a second clone can't create its own;
-  # reuse the one that exists.
-  $prev = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { $existing = & docker ps -a --filter 'name=^prm-whisper$' --format '{{.Names}}' 2>$null } finally { $ErrorActionPreference = $prev }
-  if ($LASTEXITCODE -ne 0) {
-    Write-Log 'WARN docker is not running; skipping Whisper (dictation will not work)'
-    return
-  }
-  $code = if ($existing) { Invoke-Logged 'docker start prm-whisper' } else { Invoke-Logged 'docker compose -f docker-compose.whisper.yml up -d' }
-  if ($code -ne 0) { Write-Log "WARN Whisper failed to start (exit $code)" }
-}
-
 function Start-Prm {
   if (Get-PrmProcess) {
     Write-Log "PRM-dev already running (pid $((Get-PrmProcess).Id))"
@@ -143,7 +125,6 @@ function Start-Prm {
     return $false
   }
 
-  Start-Whisper
   $appLog = Join-Path $LogDir "app-$(Get-Date -Format yyyy-MM-dd).log"
   Add-Content -Path $appLog -Value "`r`n===== start $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') =====" -Encoding UTF8
   $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "npm run dev >> `"$appLog`" 2>&1" `

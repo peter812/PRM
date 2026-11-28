@@ -35,7 +35,8 @@ export type ChangeSource =
   | "manual"
   | "prm-stories"
   | "image-pipeline"
-  | "centrifuge";
+  | "centrifuge"
+  | "centrifuge-backfill";
 
 /**
  * Centrifuge options every choke-point function takes (sub-plan 19).

@@ -1,8 +1,8 @@
 // Events: things that changed or went wrong, newest first. Each row starts with
 // a severity dot; clicking it opens the details in a panel on the right, and
 // ?event=<id> reopens that panel (links out of it come back that way).
-import { useEffect, useMemo, useState } from "react";
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { format, formatDistanceToNow } from "date-fns";
 import { Bot, Check, CheckCheck, ChevronRight, ExternalLink, Eye, ImageIcon, Loader2 } from "lucide-react";
@@ -21,9 +21,10 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import { useOsintEnabled } from "@/hooks/use-osint-enabled";
+import { PaginationBar } from "@/components/pagination-bar";
 import { withImageSize } from "@shared/image-size";
 
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 50;
 
 const SEVERITY: Record<EventSeverity, { label: string; dot: string }> = {
   info: { label: "Info", dot: "bg-green-500" },
@@ -93,24 +94,36 @@ export default function EventsPage() {
   const [severities, setSeverities] = useState<EventSeverity[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(window.location.search).get("event"));
 
-  const query = useInfiniteQuery<Event[]>({
-    queryKey: ["/api/events", { category, severities }],
-    initialPageParam: 0,
-    queryFn: async ({ pageParam }) => {
-      const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(pageParam) });
+  const [page, setPage] = useState(1);
+
+  // A page holds up to PAGE_SIZE top-level events plus their sub-events.
+  const query = useQuery<{ events: Event[]; total: number; unseen: number }>({
+    queryKey: ["/api/events", { category, severities, page }],
+    placeholderData: keepPreviousData,
+    queryFn: async () => {
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
       if (category !== "all") params.set("category", category);
       if (severities.length) params.set("severity", severities.join(","));
-      return (await apiRequest("GET", `/api/events?${params}`)).json();
+      const res = await apiRequest("GET", `/api/events?${params}`);
+      return {
+        events: await res.json(),
+        total: Number(res.headers.get("X-Total-Count") ?? 0),
+        unseen: Number(res.headers.get("X-Unseen-Count") ?? 0),
+      };
     },
-    // A page holds up to PAGE_SIZE top-level events plus their sub-events.
-    getNextPageParam: (last, pages) =>
-      last.filter((e) => !e.parentEventId).length < PAGE_SIZE ? undefined : pages.length * PAGE_SIZE,
   });
 
-  const all = useMemo(() => query.data?.pages.flat() ?? [], [query.data]);
+  const all = useMemo(() => query.data?.events ?? [], [query.data]);
   const topLevel = all.filter((e) => !e.parentEventId);
   const childrenOf = (id: string) => all.filter((e) => e.parentEventId === id);
-  const unseen = topLevel.filter((e) => !e.seenAt).length;
+  const unseen = query.data?.unseen ?? 0;
+  const total = query.data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const goToPage = (p: number) => {
+    setPage(p);
+    scrollRef.current?.scrollTo({ top: 0 });
+  };
 
   const select = (id: string | null) => {
     setSelectedId(id);
@@ -121,11 +134,14 @@ export default function EventsPage() {
     window.history.replaceState(null, "", `/events${qs ? `?${qs}` : ""}`);
   };
 
-  const toggleSeverity = (s: EventSeverity) =>
+  // A new filter starts back on the first page.
+  const toggleSeverity = (s: EventSeverity) => {
     setSeverities((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
+    setPage(1);
+  };
 
   return (
-    <div className="h-full overflow-auto">
+    <div ref={scrollRef} className="h-full overflow-auto">
       <div className="container mx-auto p-3 md:p-6 max-w-5xl space-y-4">
         <div>
           <h1 className="text-3xl font-bold mb-1">Events</h1>
@@ -136,7 +152,7 @@ export default function EventsPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Tabs value={category} onValueChange={(v) => setCategory(v as CategoryTab)}>
+          <Tabs value={category} onValueChange={(v) => { setCategory(v as CategoryTab); setPage(1); }}>
             <TabsList>
               <TabsTrigger value="all">All</TabsTrigger>
               <TabsTrigger value="application">Application</TabsTrigger>
@@ -216,14 +232,14 @@ export default function EventsPage() {
           )}
         </Card>
 
-        {query.hasNextPage && (
-          <div className="flex justify-center">
-            <Button variant="outline" onClick={() => query.fetchNextPage()} disabled={query.isFetchingNextPage}>
-              {query.isFetchingNextPage && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-              Load more
-            </Button>
-          </div>
-        )}
+        <PaginationBar
+          page={page}
+          totalPages={totalPages}
+          totalItems={total}
+          itemLabel="events"
+          onPageChange={goToPage}
+          className={cn(query.isPlaceholderData && "opacity-60")}
+        />
       </div>
 
       <Sheet open={!!selectedId} onOpenChange={(o) => !o && select(null)}>

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Prod mode: app + Whisper + Postgres, all in Docker (docker-compose.prod.yml).
+# Prod mode: app + Postgres, all in Docker (docker-compose.prod.yml).
 set -e
 cd "$(dirname "$0")"
 
@@ -8,5 +8,4 @@ cd "$(dirname "$0")"
 docker compose -f docker-compose.prod.yml up -d --build
 echo
 echo "App:     http://localhost:5000"
-echo "Whisper: http://localhost:8000  (model downloads in the background on first start)"
 echo "Logs:    docker compose -f docker-compose.prod.yml logs -f"

@@ -1,9 +1,9 @@
 # ============================================================
-# Production Stack - PostgreSQL + PRM (built image) + Whisper
+# Production Stack - PostgreSQL + PRM (built image)
 # ============================================================
 # Needs a .env file (copy .env.example). Required there:
 #   POSTGRES_PASSWORD, SESSION_SECRET
-# Optional: POSTGRES_USER, POSTGRES_DB (default "people"), WHISPER_MODEL.
+# Optional: POSTGRES_USER, POSTGRES_DB (default "people").
 # DATABASE_URL is built from the POSTGRES_* values below, so a
 # DATABASE_URL in .env is ignored here. Use a URL-safe password
 # (letters/digits), since it is embedded in the connection URL.
@@ -53,9 +53,6 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://${POSTGRES_USER:-people}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-people}
-      # Whisper runs in this stack; overrides any localhost URL in .env
-      WHISPER_API_URL: http://whisper:8000
-      WHISPER_MODEL: ${WHISPER_MODEL:-Systran/faster-distil-whisper-small.en}
     volumes:
       - app_backups:/app/backups
       - app_exports:/app/exports
@@ -68,24 +65,7 @@ services:
       people_net:
         ipv4_address: 10.5.0.11
 
-  whisper:
-    extends:
-      file: docker-compose.whisper.yml
-      service: whisper
-    networks:
-      people_net:
-        ipv4_address: 10.5.0.12
-
-  whisper-init:
-    extends:
-      file: docker-compose.whisper.yml
-      service: whisper-init
-    networks:
-      people_net:
-        ipv4_address: 10.5.0.13
-
 volumes:
-  whisper_models:
   app_backups:
   app_exports:
   app_uploads:

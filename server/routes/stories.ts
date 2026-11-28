@@ -802,7 +802,7 @@ export function registerStories(app: Express) {
   app.post("/api/stories/importers", requireAuth, async (_req, res) => {
     try {
       const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(storyImporters);
-      const [created] = await db.insert(storyImporters).values({ label: `Importer ${n + 1}`, runWindow: DEFAULT_WINDOW }).returning();
+      const [created] = await db.insert(storyImporters).values({ label: `Importer ${n + 1}`, runWindow: DEFAULT_WINDOW, downloadVideos: true }).returning();
       res.status(201).json(publicImporter(created));
     } catch (error) {
       console.error("Error creating story importer:", error);

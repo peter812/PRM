@@ -35,7 +35,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import crypto from "crypto";
-import { eq, and, or, ne, isNotNull, inArray, like } from "drizzle-orm";
+import { eq, and, or, ne, gt, isNotNull, inArray, like } from "drizzle-orm";
 import Papa from "papaparse";
 import { sseManager } from "./middleware/sse";
 
@@ -108,11 +108,27 @@ import {
   conversationParticipants,
   geocodes,
   personAddresses,
+  events,
+  socialAccountPostTags,
+  instagramHighlights,
+  instagramHighlightMemberships,
+  faceClusterRejections,
+  socialAccountDailyStats,
+  accountMerges,
+  centrifugeBlocklist,
+  centrifugeAnalysisHistory,
   type SocialAccountHistoryDelta,
   type ImageTask,
   type InsertImageTask,
   type InsertMessage,
   type AiBackendNote,
+  type SentNote,
+  type StorySeenBy,
+  type StoryCaptureType,
+  type AiChatContextEntity,
+  type EventCategory,
+  type EventSeverity,
+  type EventLogEntry,
   cleanPhoneNumberForStorage,
   formatPhoneNumberForDisplay,
 } from "@shared/schema";
@@ -488,9 +504,22 @@ class XmlFileWriter {
   async flush(): Promise<void> {
     if (this.streamError) throw this.streamError;
     if (this.parts.length === 0) return;
-    const chunk = this.parts.join("");
+    const parts = this.parts;
     this.parts = [];
     this.size = 0;
+    // Write in bounded pieces: one join of a big section (e.g. face embeddings)
+    // can pass V8's maximum string length.
+    let start = 0;
+    while (start < parts.length) {
+      let end = start;
+      let len = 0;
+      while (end < parts.length && (end === start || len < XmlFileWriter.FLUSH_THRESHOLD)) len += parts[end++].length;
+      await this.write(parts.slice(start, end).join(""));
+      start = end;
+    }
+  }
+
+  private async write(chunk: string): Promise<void> {
     const canContinue = this.stream.write(chunk, "utf-8");
     if (!canContinue) {
       await new Promise<void>((resolve, reject) => {
@@ -571,9 +600,10 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     storage.getAllNotes(),
   ]);
 
+  // Every account row, including merged, banned and pending-type ones that the app hides from lists.
   const [allGroupNotes, allSocialAccounts, allSocialAccountTypes, allFollows, mePersonId] = await Promise.all([
     storage.getAllGroupNotes(),
-    storage.getAllSocialAccounts(),
+    db.select().from(socialAccounts),
     storage.getAllSocialAccountTypes(),
     storage.getAllFollows(),
     storage.getMePersonId(),
@@ -611,7 +641,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     allSchooling,
     allSubGroups,
     allTps,
-    allFaces,
     allFacePairDismissals,
     allImageQuestions,
     allPendingImports,
@@ -623,7 +652,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     db.select().from(schooling),
     db.select().from(subGroups),
     db.select().from(truePersonSearch),
-    db.select().from(faces),
     db.select().from(facePairDismissals),
     db.select().from(imageQuestions),
     db.select().from(pendingSocialAccountImports),
@@ -655,6 +683,26 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     db.select().from(conversationParticipants),
     db.select().from(geocodes),
     db.select().from(personAddresses),
+  ]);
+
+  const [
+    allEvents,
+    allHighlights,
+    allHighlightMemberships,
+    allFaceClusterRejections,
+    allDailyStats,
+    allAccountMerges,
+    allBlocklist,
+    allAnalysisHistory,
+  ] = await Promise.all([
+    db.select().from(events).orderBy(events.createdAt),
+    db.select().from(instagramHighlights),
+    db.select().from(instagramHighlightMemberships),
+    db.select().from(faceClusterRejections),
+    db.select().from(socialAccountDailyStats),
+    db.select().from(accountMerges),
+    db.select().from(centrifugeBlocklist),
+    db.select().from(centrifugeAnalysisHistory),
   ]);
 
   const user = allUsers[0];
@@ -784,6 +832,7 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     chunks.push(`      ${xmlTag("political_lib_auth", person.politicalLibAuth)}\n`);
     chunks.push(`      ${xmlTag("political_updated_at", person.politicalUpdatedAt)}\n`);
     chunks.push(`      ${xmlJsonTag("ai_backend_notes", person.aiBackendNotes)}\n`);
+    chunks.push(`      ${xmlTag("is_low_value", person.isLowValue)}\n`);
     chunks.push(`      ${xmlTag("created_at", person.createdAt)}\n`);
     chunks.push("    </person>\n");
   }
@@ -930,23 +979,18 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
   chunks.push("  <social_accounts>\n");
   for (const account of allSocialAccounts) {
     const ownerUuid = mapPersonExport(account.ownerUuid);
-    const nickname = account.nickname ?? account.currentProfile?.nickname ?? "";
-    const bio = account.bio ?? account.currentProfile?.bio ?? "";
-    const accountUrl = account.accountUrl ?? account.currentProfile?.accountUrl ?? "";
-    const imageUrl = account.imageUrl ?? account.currentProfile?.imageUrl ?? "";
-    const externalImageUrl = account.externalImageUrl ?? account.currentProfile?.externalImageUrl ?? "";
     chunks.push("    <social_account>\n");
     chunks.push(`      ${xmlTag("id", account.id)}\n`);
     chunks.push(`      ${xmlTag("username", account.username)}\n`);
-    chunks.push(`      ${xmlTag("nickname", nickname)}\n`);
-    chunks.push(`      ${xmlTag("bio", bio)}\n`);
-    chunks.push(`      ${xmlTag("account_url", accountUrl)}\n`);
+    chunks.push(`      ${xmlTag("nickname", account.nickname)}\n`);
+    chunks.push(`      ${xmlTag("bio", account.bio)}\n`);
+    chunks.push(`      ${xmlTag("account_url", account.accountUrl)}\n`);
     chunks.push(`      ${xmlTag("owner_uuid", ownerUuid)}\n`);
     chunks.push(`      ${xmlTag("group_id", account.groupId || "")}\n`);
     chunks.push(`      ${xmlTag("type_id", account.typeId || "")}\n`);
-    chunks.push(`      ${xmlTag("image_url", imageUrl)}\n`);
+    chunks.push(`      ${xmlTag("image_url", account.imageUrl)}\n`);
     chunks.push(`      ${xmlTag("is_hq_image", account.isHqImage)}\n`);
-    chunks.push(`      ${xmlTag("external_image_url", externalImageUrl)}\n`);
+    chunks.push(`      ${xmlTag("external_image_url", account.externalImageUrl)}\n`);
     chunks.push(`      ${xmlTag("location", account.location || "")}\n`);
     chunks.push(`      ${xmlTag("followers_count", account.followersCount)}\n`);
     chunks.push(`      ${xmlTag("following_count", account.followingCount)}\n`);
@@ -985,6 +1029,21 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     chunks.push(`      ${xmlTag("last_scraped_at", account.lastScrapedAt)}\n`);
     chunks.push(`      ${xmlTag("current_posts", account.currentPosts || "")}\n`);
     chunks.push(`      ${xmlTag("deleted_posts", account.deletedPosts || "")}\n`);
+    chunks.push(`      ${xmlTag("instagram_user_id", account.instagramUserId)}\n`);
+    chunks.push(`      ${xmlJsonTag("sent_notes", account.sentNotes)}\n`);
+    chunks.push(`      ${xmlTag("centrifuge_id", account.centrifugeId)}\n`);
+    chunks.push(`      ${xmlTag("head_commit_hash", account.headCommitHash)}\n`);
+    chunks.push(`      ${xmlTag("last_updated_by_instance", account.lastUpdatedByInstance)}\n`);
+    chunks.push(`      ${xmlTag("last_updated_by_nickname", account.lastUpdatedByNickname)}\n`);
+    chunks.push(`      ${xmlTag("share_to_centrifuge", account.shareToCentrifuge)}\n`);
+    chunks.push(`      ${xmlTag("centrifuge_subscribed", account.centrifugeSubscribed)}\n`);
+    chunks.push(`      ${xmlTag("image_sha256", account.imageSha256)}\n`);
+    chunks.push(`      ${xmlTag("image_quality", account.imageQuality)}\n`);
+    chunks.push(`      ${xmlTag("merged_into", account.mergedInto)}\n`);
+    chunks.push(`      ${xmlTag("merged_at", account.mergedAt)}\n`);
+    chunks.push(`      ${xmlTag("pending_type_name", account.pendingTypeName)}\n`);
+    chunks.push(`      ${xmlTag("banned_at", account.bannedAt)}\n`);
+    chunks.push(`      ${xmlJsonTag("cf_field_observed_at", account.cfFieldObservedAt)}\n`);
     chunks.push(`      ${xmlTag("created_at", account.createdAt)}\n`);
     chunks.push("    </social_account>\n");
   }
@@ -1017,9 +1076,10 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
   if (includePostHistory) {
     await onProgress?.(55, "Exporting posts & comments…");
 
-    const [allPosts, allPostComments] = await Promise.all([
-      storage.getAllPosts(),
+    const [allPosts, allPostComments, allPostTags] = await Promise.all([
+      db.select().from(socialAccountPosts),
       db.select().from(socialPostComments),
+      db.select().from(socialAccountPostTags),
     ]);
 
     chunks.push("  <social_account_posts>\n");
@@ -1046,6 +1106,13 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
       chunks.push(`      ${xmlJsonTag("ai_summary", post.aiSummary)}\n`);
       chunks.push(`      ${xmlTag("ai_summary_at", post.aiSummaryAt)}\n`);
       chunks.push(`      ${xmlTag("ai_summary_model", post.aiSummaryModel || "")}\n`);
+      chunks.push(`      ${xmlJsonTag("seen_by", post.seenBy)}\n`);
+      chunks.push(`      ${xmlTag("capture_type", post.captureType)}\n`);
+      chunks.push(`      ${xmlTag("centrifuge_id", post.centrifugeId)}\n`);
+      chunks.push(`      ${xmlTag("head_commit_hash", post.headCommitHash)}\n`);
+      chunks.push(`      ${xmlJsonTag("media_sha256s", post.mediaSha256s)}\n`);
+      chunks.push(`      ${xmlTag("video_transcript_model", post.videoTranscriptModel)}\n`);
+      chunks.push(`      ${xmlJsonTag("cf_field_observed_at", post.cfFieldObservedAt)}\n`);
       chunks.push(`      ${xmlTag("created_at", post.createdAt)}\n`);
       chunks.push(`      ${xmlTag("updated_at", post.updatedAt)}\n`);
       chunks.push("    </social_account_post>\n");
@@ -1067,7 +1134,52 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
       chunks.push("    </social_post_comment>\n");
     }
     chunks.push("  </social_post_comments>\n");
+
+    chunks.push("  <social_account_post_tags>\n");
+    for (const t of allPostTags) {
+      chunks.push("    <social_account_post_tag>\n");
+      chunks.push(`      ${xmlTag("post_id", t.postId)}\n`);
+      chunks.push(`      ${xmlTag("social_account_id", t.socialAccountId)}\n`);
+      chunks.push(`      ${xmlTag("first_seen_at", t.firstSeenAt)}\n`);
+      chunks.push(`      ${xmlTag("last_seen_at", t.lastSeenAt)}\n`);
+      chunks.push(`      ${xmlTag("removed_seen_at", t.removedSeenAt)}\n`);
+      chunks.push("    </social_account_post_tag>\n");
+    }
+    chunks.push("  </social_account_post_tags>\n");
   }
+
+  // ── Instagram story highlights ──
+  chunks.push("  <instagram_highlights>\n");
+  for (const h of allHighlights) {
+    chunks.push("    <instagram_highlight>\n");
+    chunks.push(`      ${xmlTag("id", h.id)}\n`);
+    chunks.push(`      ${xmlTag("social_account_id", h.socialAccountId)}\n`);
+    chunks.push(`      ${xmlTag("instagram_id", h.instagramId)}\n`);
+    chunks.push(`      ${xmlTag("title", h.title)}\n`);
+    chunks.push(`      ${xmlTag("color", h.color)}\n`);
+    chunks.push(`      ${xmlTag("first_seen_at", h.firstSeenAt)}\n`);
+    chunks.push(`      ${xmlTag("last_seen_at", h.lastSeenAt)}\n`);
+    chunks.push(`      ${xmlTag("deleted_seen_at", h.deletedSeenAt)}\n`);
+    chunks.push(`      ${xmlTag("centrifuge_id", h.centrifugeId)}\n`);
+    chunks.push(`      ${xmlTag("head_commit_hash", h.headCommitHash)}\n`);
+    chunks.push("    </instagram_highlight>\n");
+  }
+  chunks.push("  </instagram_highlights>\n");
+
+  chunks.push("  <instagram_highlight_memberships>\n");
+  for (const m of allHighlightMemberships) {
+    chunks.push("    <instagram_highlight_membership>\n");
+    chunks.push(`      ${xmlTag("id", m.id)}\n`);
+    chunks.push(`      ${xmlTag("highlight_id", m.highlightId)}\n`);
+    chunks.push(`      ${xmlTag("story_pk", m.storyPk)}\n`);
+    chunks.push(`      ${xmlTag("position", m.position)}\n`);
+    chunks.push(`      ${xmlTag("placed_seen_at", m.placedSeenAt)}\n`);
+    chunks.push(`      ${xmlTag("last_confirmed_at", m.lastConfirmedAt)}\n`);
+    chunks.push(`      ${xmlTag("left_seen_at", m.leftSeenAt)}\n`);
+    chunks.push(`      ${xmlTag("left_reason", m.leftReason)}\n`);
+    chunks.push("    </instagram_highlight_membership>\n");
+  }
+  chunks.push("  </instagram_highlight_memberships>\n");
 
   await onProgress?.(65, "Exporting photos & face recognition data…");
 
@@ -1094,31 +1206,64 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     chunks.push(`      ${xmlTag("width_px", photo.widthPx)}\n`);
     chunks.push(`      ${xmlTag("height_px", photo.heightPx)}\n`);
     chunks.push(`      ${xmlTag("perceptual_hash", photo.perceptualHash || "")}\n`);
+    chunks.push(`      ${xmlTag("s3_key", photo.s3Key)}\n`);
+    chunks.push(`      ${xmlJsonTag("centrifuge_analysis", photo.centrifugeAnalysis)}\n`);
+    chunks.push(`      ${xmlTag("image_description_model", photo.imageDescriptionModel)}\n`);
+    chunks.push(`      ${xmlTag("ocr_model", photo.ocrModel)}\n`);
+    chunks.push(`      ${xmlTag("metadata_model", photo.metadataModel)}\n`);
     chunks.push("    </photo_entry>\n");
   }
   chunks.push("  </photos>\n");
 
   // ── Faces ──
   chunks.push("  <faces>\n");
-  for (const face of allFaces) {
-    chunks.push("    <face_entry>\n");
-    chunks.push(`      ${xmlTag("id", face.id)}\n`);
-    chunks.push(`      ${xmlTag("photo_id", face.photoId || "")}\n`);
-    chunks.push(`      ${xmlTag("s3_url", face.s3Url)}\n`);
-    chunks.push(`      ${xmlJsonTag("embedding", face.embedding)}\n`);
-    chunks.push(`      ${xmlTag("personface_uuid", face.personfaceUuid || "")}\n`);
-    chunks.push(`      ${xmlTag("detection_confidence", face.detectionConfidence || "")}\n`);
-    chunks.push(`      ${xmlJsonTag("coordinates", face.coordinates)}\n`);
-    chunks.push(`      ${xmlTag("created_at", face.createdAt)}\n`);
-    chunks.push(`      ${xmlTag("dismissed_at", face.dismissedAt)}\n`);
-    chunks.push(`      ${xmlTag("pitch", face.pitch)}\n`);
-    chunks.push(`      ${xmlTag("roll", face.roll)}\n`);
-    chunks.push(`      ${xmlTag("sharpness", face.sharpness)}\n`);
-    chunks.push(`      ${xmlTag("yaw", face.yaw)}\n`);
-    chunks.push(`      ${xmlTag("auto_match_score", face.autoMatchScore)}\n`);
-    chunks.push("    </face_entry>\n");
+  // Faces carry embeddings and are by far the biggest table, so page through
+  // them and flush each page instead of holding them all in memory.
+  let lastFaceId = "";
+  for (;;) {
+    const page = await db.select().from(faces).where(gt(faces.id, lastFaceId)).orderBy(faces.id).limit(5000);
+    if (page.length === 0) break;
+    lastFaceId = page[page.length - 1].id;
+    for (const face of page) {
+      chunks.push("    <face_entry>\n");
+      chunks.push(`      ${xmlTag("id", face.id)}\n`);
+      chunks.push(`      ${xmlTag("photo_id", face.photoId || "")}\n`);
+      chunks.push(`      ${xmlTag("s3_url", face.s3Url)}\n`);
+      chunks.push(`      ${xmlJsonTag("embedding", face.embedding)}\n`);
+      chunks.push(`      ${xmlTag("personface_uuid", face.personfaceUuid || "")}\n`);
+      chunks.push(`      ${xmlTag("detection_confidence", face.detectionConfidence || "")}\n`);
+      chunks.push(`      ${xmlJsonTag("coordinates", face.coordinates)}\n`);
+      chunks.push(`      ${xmlTag("created_at", face.createdAt)}\n`);
+      chunks.push(`      ${xmlTag("dismissed_at", face.dismissedAt)}\n`);
+      chunks.push(`      ${xmlTag("pitch", face.pitch)}\n`);
+      chunks.push(`      ${xmlTag("roll", face.roll)}\n`);
+      chunks.push(`      ${xmlTag("sharpness", face.sharpness)}\n`);
+      chunks.push(`      ${xmlTag("yaw", face.yaw)}\n`);
+      chunks.push(`      ${xmlTag("auto_match_score", face.autoMatchScore)}\n`);
+      chunks.push(`      ${xmlTag("noise_reason", face.noiseReason)}\n`);
+      chunks.push(`      ${xmlTag("verify_personface_uuid", face.verifyPersonfaceUuid)}\n`);
+      chunks.push(`      ${xmlTag("verify_score", face.verifyScore)}\n`);
+      chunks.push(`      ${xmlTag("honeypot", face.honeypot)}\n`);
+      chunks.push(`      ${xmlTag("honeypot_at", face.honeypotAt)}\n`);
+      chunks.push(`      ${xmlTag("honeypot_score", face.honeypotScore)}\n`);
+      chunks.push(`      ${xmlTag("centrifuge_analysis_id", face.centrifugeAnalysisId)}\n`);
+      chunks.push(`      ${xmlTag("face_index", face.faceIndex)}\n`);
+      chunks.push("    </face_entry>\n");
+    }
+    await chunks.flushIfNeeded();
   }
   chunks.push("  </faces>\n");
+
+  // ── Face cluster rejections ──
+  chunks.push("  <face_cluster_rejections>\n");
+  for (const r of allFaceClusterRejections) {
+    chunks.push("    <face_cluster_rejection>\n");
+    chunks.push(`      ${xmlTag("face_id", r.faceId)}\n`);
+    chunks.push(`      ${xmlTag("identity_id", mapPersonExport(r.identityId))}\n`);
+    chunks.push(`      ${xmlTag("created_at", r.createdAt)}\n`);
+    chunks.push("    </face_cluster_rejection>\n");
+  }
+  chunks.push("  </face_cluster_rejections>\n");
 
   // ── Face pair dismissals ──
   chunks.push("  <face_pair_dismissals>\n");
@@ -1293,6 +1438,8 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     chunks.push(`      ${xmlTag("provider_id", chat.providerId || "")}\n`);
     chunks.push(`      ${xmlJsonTag("messages", chat.messages || [])}\n`);
     chunks.push(`      ${xmlTag("agent_mode", chat.agentMode)}\n`);
+    chunks.push(`      ${xmlJsonTag("context_entities", (chat.contextEntities || []).map((e) =>
+      e.type === "person" ? { ...e, id: mapPersonExport(e.id) } : e))}\n`);
     chunks.push(`      ${xmlTag("created_at", chat.createdAt)}\n`);
     chunks.push(`      ${xmlTag("updated_at", chat.updatedAt)}\n`);
     chunks.push("    </ai_chat_entry>\n");
@@ -1475,6 +1622,8 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     chunks.push(`      ${xmlTag("created_at", job.createdAt)}\n`);
     chunks.push(`      ${xmlTag("started_at", job.startedAt)}\n`);
     chunks.push(`      ${xmlTag("finished_at", job.finishedAt)}\n`);
+    chunks.push(`      ${xmlTag("scan_mode", job.scanMode)}\n`);
+    chunks.push(`      ${xmlTag("scan_received_at", job.scanReceivedAt)}\n`);
     chunks.push("    </tracking_job>\n");
   }
   chunks.push("  </tracking_jobs>\n");
@@ -1584,6 +1733,96 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
   }
   chunks.push("  </geocodes>\n");
 
+  // ── Events (alerts feed); oldest first so parents precede children on import ──
+  chunks.push("  <events>\n");
+  for (const ev of allEvents) {
+    chunks.push("    <event>\n");
+    chunks.push(`      ${xmlTag("id", ev.id)}\n`);
+    chunks.push(`      ${xmlTag("type", ev.type)}\n`);
+    chunks.push(`      ${xmlTag("category", ev.category)}\n`);
+    chunks.push(`      ${xmlTag("severity", ev.severity)}\n`);
+    chunks.push(`      ${xmlTag("title", ev.title)}\n`);
+    chunks.push(`      ${xmlTag("sub_title", ev.subTitle)}\n`);
+    chunks.push(`      ${xmlJsonTag("log", ev.log)}\n`);
+    chunks.push(`      ${xmlTag("seen_at", ev.seenAt)}\n`);
+    chunks.push(`      ${xmlTag("acknowledged_at", ev.acknowledgedAt)}\n`);
+    chunks.push(`      ${xmlTag("ai_seen_at", ev.aiSeenAt)}\n`);
+    chunks.push(`      ${xmlTag("parent_event_id", ev.parentEventId)}\n`);
+    chunks.push(`      ${xmlJsonTag("person_ids", (ev.personIds || []).map((id) => mapPersonExport(id)))}\n`);
+    chunks.push(`      ${xmlJsonTag("social_account_ids", ev.socialAccountIds)}\n`);
+    chunks.push(`      ${xmlTag("next_steps", ev.nextSteps)}\n`);
+    chunks.push(`      ${xmlTag("created_at", ev.createdAt)}\n`);
+    chunks.push(`      ${xmlTag("updated_at", ev.updatedAt)}\n`);
+    chunks.push("    </event>\n");
+  }
+  chunks.push("  </events>\n");
+
+  // ── Social account daily stats ──
+  chunks.push("  <social_account_daily_stats>\n");
+  for (const st of allDailyStats) {
+    chunks.push("    <daily_stat>\n");
+    chunks.push(`      ${xmlTag("day", st.day)}\n`);
+    chunks.push(`      ${xmlTag("total_accounts", st.totalAccounts)}\n`);
+    chunks.push(`      ${xmlTag("checked_accounts", st.checkedAccounts)}\n`);
+    chunks.push(`      ${xmlTag("posts_checked_accounts", st.postsCheckedAccounts)}\n`);
+    chunks.push(`      ${xmlTag("created_at", st.createdAt)}\n`);
+    chunks.push("    </daily_stat>\n");
+  }
+  chunks.push("  </social_account_daily_stats>\n");
+
+  // ── Account merges ──
+  chunks.push("  <account_merges>\n");
+  for (const m of allAccountMerges) {
+    chunks.push("    <account_merge>\n");
+    chunks.push(`      ${xmlTag("id", m.id)}\n`);
+    chunks.push(`      ${xmlTag("survivor_id", m.survivorId)}\n`);
+    chunks.push(`      ${xmlTag("duplicate_id", m.duplicateId)}\n`);
+    chunks.push(`      ${xmlTag("merge_commit_hash", m.mergeCommitHash)}\n`);
+    chunks.push(`      ${xmlJsonTag("duplicate_snapshot", m.duplicateSnapshot)}\n`);
+    chunks.push(`      ${xmlJsonTag("moved", m.moved)}\n`);
+    chunks.push(`      ${xmlTag("origin", m.origin)}\n`);
+    chunks.push(`      ${xmlTag("merged_at", m.mergedAt)}\n`);
+    chunks.push(`      ${xmlTag("undone_at", m.undoneAt)}\n`);
+    chunks.push(`      ${xmlTag("undone_by_admin", m.undoneByAdmin)}\n`);
+    chunks.push("    </account_merge>\n");
+  }
+  chunks.push("  </account_merges>\n");
+
+  // ── Centrifuge blocklist ──
+  chunks.push("  <centrifuge_blocklist>\n");
+  for (const b of allBlocklist) {
+    chunks.push("    <blocklist_entry>\n");
+    chunks.push(`      ${xmlTag("id", b.id)}\n`);
+    chunks.push(`      ${xmlTag("centrifuge_id", b.centrifugeId)}\n`);
+    chunks.push(`      ${xmlTag("account_id", b.accountId)}\n`);
+    chunks.push(`      ${xmlTag("type_id", b.typeId)}\n`);
+    chunks.push(`      ${xmlTag("platform_user_id", b.platformUserId)}\n`);
+    chunks.push(`      ${xmlTag("username", b.username)}\n`);
+    chunks.push(`      ${xmlTag("reason", b.reason)}\n`);
+    chunks.push(`      ${xmlTag("created_at", b.createdAt)}\n`);
+    chunks.push("    </blocklist_entry>\n");
+  }
+  chunks.push("  </centrifuge_blocklist>\n");
+
+  // ── Centrifuge analysis history ──
+  chunks.push("  <centrifuge_analysis_history>\n");
+  for (const a of allAnalysisHistory) {
+    chunks.push("    <analysis_entry>\n");
+    chunks.push(`      ${xmlTag("id", a.id)}\n`);
+    chunks.push(`      ${xmlTag("target", a.target)}\n`);
+    chunks.push(`      ${xmlTag("kind", a.kind)}\n`);
+    chunks.push(`      ${xmlTag("commit_hash", a.commitHash)}\n`);
+    chunks.push(`      ${xmlTag("based_on", a.basedOn)}\n`);
+    chunks.push(`      ${xmlTag("model", a.model)}\n`);
+    chunks.push(`      ${xmlTag("author_instance", a.authorInstance)}\n`);
+    chunks.push(`      ${xmlTag("author_nickname", a.authorNickname)}\n`);
+    chunks.push(`      ${xmlJsonTag("result", a.result)}\n`);
+    chunks.push(`      ${xmlTag("accepted_at", a.acceptedAt)}\n`);
+    chunks.push(`      ${xmlTag("is_own", a.isOwn)}\n`);
+    chunks.push("    </analysis_entry>\n");
+  }
+  chunks.push("  </centrifuge_analysis_history>\n");
+
   if (includeHistory) {
     await onProgress?.(90, "Exporting account history & network changes…");
 
@@ -1624,6 +1863,12 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
       chunks.push(`      ${xmlTag("previous_image_url", h.previousImageUrl || "")}\n`);
       chunks.push(`      ${xmlTag("image_change", h.imageChange || "")}\n`);
       chunks.push(`      ${xmlJsonTag("delta", h.delta)}\n`);
+      chunks.push(`      ${xmlTag("commit_hash", h.commitHash)}\n`);
+      chunks.push(`      ${xmlTag("author_instance", h.authorInstance)}\n`);
+      chunks.push(`      ${xmlTag("author_nickname", h.authorNickname)}\n`);
+      chunks.push(`      ${xmlTag("is_analysis", h.isAnalysis)}\n`);
+      chunks.push(`      ${xmlTag("analysis_kind", h.analysisKind)}\n`);
+      chunks.push(`      ${xmlTag("analysis_model", h.analysisModel)}\n`);
       chunks.push("    </history_entry>\n");
     }
     chunks.push("  </social_account_history>\n");
@@ -1808,6 +2053,15 @@ export async function executeImportXml(
     geocodes: 0,
     personAddresses: 0,
     ssoConfig: 0,
+    postTags: 0,
+    instagramHighlights: 0,
+    instagramHighlightMemberships: 0,
+    faceClusterRejections: 0,
+    events: 0,
+    socialAccountDailyStats: 0,
+    accountMerges: 0,
+    centrifugeBlocklist: 0,
+    centrifugeAnalysisHistory: 0,
   };
   const skippedCounts: Record<string, number> = {
     relationshipTypes: 0,
@@ -1840,7 +2094,7 @@ export async function executeImportXml(
     storage.getAllGroups(),
     storage.getAllRelationships(),
     storage.getAllInteractions(),
-    storage.getAllSocialAccounts(),
+    db.select().from(socialAccounts),
     storage.getAllSocialAccountTypes(),
   ]);
 
@@ -1856,23 +2110,38 @@ export async function executeImportXml(
   const existingAccountById = new Map<string, typeof existingSocialAccounts[number]>();
   const existingAccountByTypeAndUsername = new Map<string, typeof existingSocialAccounts[number]>();
   const existingSocialAccountUuids = new Set<string>();
+  // Instagram user id and Centrifuge id are unique too, so a renamed or synced account still matches.
+  const existingAccountByStableId = new Map<string, typeof existingSocialAccounts[number]>();
   for (const s of existingSocialAccounts) {
     existingAccountById.set(s.id, s);
-    existingAccountByTypeAndUsername.set(`${s.typeId || ""}:${s.username.toLowerCase()}`, s);
+    const key = `${s.typeId || ""}:${s.username.toLowerCase()}`;
+    // A merged duplicate can share its survivor's username; the survivor wins.
+    if (!s.mergedInto || !existingAccountByTypeAndUsername.has(key)) existingAccountByTypeAndUsername.set(key, s);
+    if (s.instagramUserId) existingAccountByStableId.set(`ig:${s.instagramUserId}`, s);
+    if (s.centrifugeId) existingAccountByStableId.set(`cf:${s.centrifugeId}`, s);
     existingSocialAccountUuids.add(s.id);
   }
+  const findExistingAccount = (block: string) => {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const username = unescapeXml(parseXmlTag("username", block));
+    const typeId = unescapeXml(parseXmlTag("type_id", block));
+    const igId = parseOptStr(block, "instagram_user_id");
+    const cfId = parseOptStr(block, "centrifuge_id");
+    return (
+      existingAccountById.get(id) ||
+      (igId ? existingAccountByStableId.get(`ig:${igId}`) : undefined) ||
+      (cfId ? existingAccountByStableId.get(`cf:${cfId}`) : undefined) ||
+      (username ? existingAccountByTypeAndUsername.get(`${typeId || ""}:${username.toLowerCase()}`) : undefined)
+    );
+  };
 
   // Pre-scan social_accounts section so socialAccountIdMap is ready before importing photos, people, and groups
   const socialAccountBlocks = Array.from(sectionEntries(xml, "social_accounts", "social_account"));
   const socialAccountIdMap = new Map<string, string>();
   for (const block of socialAccountBlocks) {
     const id = unescapeXml(parseXmlTag("id", block));
-    const username = unescapeXml(parseXmlTag("username", block));
-    const typeId = unescapeXml(parseXmlTag("type_id", block));
     if (!id) continue;
-    const existing =
-      existingAccountById.get(id) ||
-      (username ? existingAccountByTypeAndUsername.get(`${typeId || ""}:${username.toLowerCase()}`) : undefined);
+    const existing = findExistingAccount(block);
     if (existing) {
       socialAccountIdMap.set(id, existing.id);
     } else {
@@ -2058,6 +2327,11 @@ export async function executeImportXml(
       widthPx: parseOptInt(block, "width_px"),
       heightPx: parseOptInt(block, "height_px"),
       perceptualHash: parseOptStr(block, "perceptual_hash"),
+      s3Key: parseOptStr(block, "s3_key"),
+      centrifugeAnalysis: parseOptJson<Record<string, string>>(block, "centrifuge_analysis", {}),
+      imageDescriptionModel: parseOptStr(block, "image_description_model"),
+      ocrModel: parseOptStr(block, "ocr_model"),
+      metadataModel: parseOptStr(block, "metadata_model"),
     });
     existingPhotoIds.add(id);
   }
@@ -2120,6 +2394,7 @@ export async function executeImportXml(
       politicalLibAuth: parseOptFloat(block, "political_lib_auth"),
       politicalUpdatedAt: parseOptDate(block, "political_updated_at"),
       aiBackendNotes: parseOptJson<AiBackendNote[]>(block, "ai_backend_notes", []),
+      isLowValue: parseOptInt(block, "is_low_value") ?? 0,
       createdAt: parseOptDate(block, "created_at") ?? new Date(),
     });
     const legacyAddress = parseOptStr(block, "address")?.trim();
@@ -2211,6 +2486,8 @@ export async function executeImportXml(
   };
 
   const socialAccountsBatch: (typeof socialAccounts.$inferInsert)[] = [];
+  // merged_into points at another account, which may come later in the file.
+  const deferredMergedInto: { id: string; mergedInto: string }[] = [];
   for (const block of socialAccountBlocks) {
     const id = unescapeXml(parseXmlTag("id", block));
     const username = unescapeXml(parseXmlTag("username", block));
@@ -2221,9 +2498,7 @@ export async function executeImportXml(
     const following = parseXmlArray("following", "account_id", block);
     const followers = parseXmlArray("followers", "account_id", block);
 
-    const existing =
-      existingAccountById.get(id) ||
-      existingAccountByTypeAndUsername.get(`${typeIdRaw || ""}:${username.toLowerCase()}`);
+    const existing = findExistingAccount(block);
     if (existing) {
       skippedCounts.socialAccounts++;
       socialAccountIdMap.set(id, existing.id);
@@ -2285,14 +2560,40 @@ export async function executeImportXml(
       aiSummaryInvalidatedAt: parseOptDate(block, "ai_summary_invalidated_at"),
       aiSummaryModel: parseOptStr(block, "ai_summary_model"),
       aiBackendNotes: parseOptJson<AiBackendNote[]>(block, "ai_backend_notes", []),
+      instagramUserId: parseOptStr(block, "instagram_user_id"),
+      sentNotes: parseOptJson<SentNote[]>(block, "sent_notes", []),
+      centrifugeId: parseOptStr(block, "centrifuge_id"),
+      headCommitHash: parseOptStr(block, "head_commit_hash"),
+      lastUpdatedByInstance: parseOptStr(block, "last_updated_by_instance"),
+      lastUpdatedByNickname: parseOptStr(block, "last_updated_by_nickname"),
+      shareToCentrifuge: parseOptBool(block, "share_to_centrifuge", false),
+      centrifugeSubscribed: parseOptBool(block, "centrifuge_subscribed", false),
+      imageSha256: parseOptStr(block, "image_sha256"),
+      imageQuality: parseOptStr(block, "image_quality"),
+      mergedAt: parseOptDate(block, "merged_at"),
+      pendingTypeName: parseOptStr(block, "pending_type_name"),
+      bannedAt: parseOptDate(block, "banned_at"),
+      cfFieldObservedAt: parseOptJson<Record<string, string>>(block, "cf_field_observed_at", {}),
       createdAt: parseOptDate(block, "created_at") ?? new Date(),
     });
+    const mergedIntoRaw = parseOptStr(block, "merged_into");
+    if (mergedIntoRaw) deferredMergedInto.push({ id, mergedInto: mergedIntoRaw });
 
     socialAccountIdMap.set(id, id);
     existingSocialAccountUuids.add(id);
     collectFollowEdges(id, followers, following);
   }
   importedCounts.socialAccounts += await insertBatchWithFallback(socialAccounts, socialAccountsBatch, "social_accounts");
+
+  for (const def of deferredMergedInto) {
+    const mergedInto = mapSocialAccountId(def.mergedInto);
+    if (!existingSocialAccountUuids.has(mergedInto)) continue;
+    try {
+      await db.update(socialAccounts).set({ mergedInto }).where(eq(socialAccounts.id, def.id));
+    } catch (e) {
+      console.error(`Error restoring merged_into for social account ${def.id}:`, e);
+    }
+  }
 
   // Resolve deferred group centerAccountId references now that socialAccounts exist
   for (const def of deferredGroupCenterAccounts) {
@@ -2521,6 +2822,13 @@ export async function executeImportXml(
         aiSummary: parseOptJson<any>(block, "ai_summary", null),
         aiSummaryAt: parseOptDate(block, "ai_summary_at"),
         aiSummaryModel: parseOptStr(block, "ai_summary_model"),
+        seenBy: parseOptJson<StorySeenBy | null>(block, "seen_by", null),
+        captureType: parseOptStr(block, "capture_type") as StoryCaptureType | null,
+        centrifugeId: parseOptStr(block, "centrifuge_id"),
+        headCommitHash: parseOptStr(block, "head_commit_hash"),
+        mediaSha256s: parseOptJson<string[]>(block, "media_sha256s", []),
+        videoTranscriptModel: parseOptStr(block, "video_transcript_model"),
+        cfFieldObservedAt: parseOptJson<Record<string, string>>(block, "cf_field_observed_at", {}),
         createdAt: parseOptDate(block, "created_at") ?? new Date(),
         updatedAt: parseOptDate(block, "updated_at") ?? new Date(),
       });
@@ -2551,7 +2859,72 @@ export async function executeImportXml(
       });
     }
     importedCounts.postComments += await insertBatchWithFallback(socialPostComments, postCommentsBatch, "social_post_comments");
+
+    // ── Post tags (who was tagged in which post) ──
+    const postTagsBatch: (typeof socialAccountPostTags.$inferInsert)[] = [];
+    for (const block of sectionEntries(xml, "social_account_post_tags", "social_account_post_tag")) {
+      const postId = unescapeXml(parseXmlTag("post_id", block));
+      const socialAccountId = mapSocialAccountId(unescapeXml(parseXmlTag("social_account_id", block)));
+      if (!postId || !existingPostIds.has(postId) || !existingSocialAccountUuids.has(socialAccountId)) continue;
+      postTagsBatch.push({
+        postId,
+        socialAccountId,
+        firstSeenAt: parseOptDate(block, "first_seen_at") ?? new Date(),
+        lastSeenAt: parseOptDate(block, "last_seen_at") ?? new Date(),
+        removedSeenAt: parseOptDate(block, "removed_seen_at"),
+      });
+    }
+    importedCounts.postTags += await insertBatchWithFallback(socialAccountPostTags, postTagsBatch, "social_account_post_tags");
   }
+
+  // ── Instagram story highlights ──
+  const existingHighlightIds = new Set(
+    (await db.select({ id: instagramHighlights.id }).from(instagramHighlights)).map(h => h.id)
+  );
+  const highlightsBatch: (typeof instagramHighlights.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "instagram_highlights", "instagram_highlight")) {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const instagramId = unescapeXml(parseXmlTag("instagram_id", block));
+    const socialAccountId = mapSocialAccountId(unescapeXml(parseXmlTag("social_account_id", block)));
+    if (!id || !instagramId || existingHighlightIds.has(id) || !existingSocialAccountUuids.has(socialAccountId)) continue;
+    highlightsBatch.push({
+      id,
+      socialAccountId,
+      instagramId,
+      title: parseOptStr(block, "title"),
+      color: parseOptStr(block, "color") || "#888888",
+      firstSeenAt: parseOptDate(block, "first_seen_at") ?? new Date(),
+      lastSeenAt: parseOptDate(block, "last_seen_at") ?? new Date(),
+      deletedSeenAt: parseOptDate(block, "deleted_seen_at"),
+      centrifugeId: parseOptStr(block, "centrifuge_id"),
+      headCommitHash: parseOptStr(block, "head_commit_hash"),
+    });
+    existingHighlightIds.add(id);
+  }
+  importedCounts.instagramHighlights += await insertBatchWithFallback(instagramHighlights, highlightsBatch, "instagram_highlights");
+
+  const highlightMembershipsBatch: (typeof instagramHighlightMemberships.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "instagram_highlight_memberships", "instagram_highlight_membership")) {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const highlightId = unescapeXml(parseXmlTag("highlight_id", block));
+    const storyPk = unescapeXml(parseXmlTag("story_pk", block));
+    if (!id || !storyPk || !existingHighlightIds.has(highlightId)) continue;
+    highlightMembershipsBatch.push({
+      id,
+      highlightId,
+      storyPk,
+      position: parseOptInt(block, "position") ?? 0,
+      placedSeenAt: parseOptDate(block, "placed_seen_at") ?? new Date(),
+      lastConfirmedAt: parseOptDate(block, "last_confirmed_at") ?? new Date(),
+      leftSeenAt: parseOptDate(block, "left_seen_at"),
+      leftReason: parseOptStr(block, "left_reason"),
+    });
+  }
+  importedCounts.instagramHighlightMemberships += await insertBatchWithFallback(
+    instagramHighlightMemberships,
+    highlightMembershipsBatch,
+    "instagram_highlight_memberships"
+  );
 
   await onProgress?.(70, "Importing daily notes, AI, faces & OSINT…");
 
@@ -2694,6 +3067,8 @@ export async function executeImportXml(
       providerId,
       messages: parseOptJson<any[]>(block, "messages", []),
       agentMode: parseOptBool(block, "agent_mode", false),
+      contextEntities: parseOptJson<AiChatContextEntity[]>(block, "context_entities", []).map((e) =>
+        e.type === "person" ? { ...e, id: replaceZeroUUID(e.id) } : { ...e, id: mapSocialAccountId(e.id) }),
       createdAt: parseOptDate(block, "created_at") ?? new Date(),
       updatedAt: parseOptDate(block, "updated_at") ?? new Date(),
     });
@@ -2780,9 +3155,32 @@ export async function executeImportXml(
       sharpness: parseOptFloat(block, "sharpness"),
       yaw: parseOptFloat(block, "yaw"),
       autoMatchScore: parseOptFloat(block, "auto_match_score"),
+      noiseReason: parseOptStr(block, "noise_reason"),
+      verifyPersonfaceUuid: parseOptStr(block, "verify_personface_uuid"),
+      verifyScore: parseOptFloat(block, "verify_score"),
+      honeypot: parseOptStr(block, "honeypot"),
+      honeypotAt: parseOptDate(block, "honeypot_at"),
+      honeypotScore: parseOptFloat(block, "honeypot_score"),
+      centrifugeAnalysisId: parseOptStr(block, "centrifuge_analysis_id"),
+      faceIndex: parseOptInt(block, "face_index"),
     });
   }
   importedCounts.faces += await insertBatchWithFallback(faces, facesBatch, "faces");
+
+  // ── Face cluster rejections ("this face isn't @x") ──
+  const faceRejectionsBatch: (typeof faceClusterRejections.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "face_cluster_rejections", "face_cluster_rejection")) {
+    const faceId = unescapeXml(parseXmlTag("face_id", block));
+    const identityRaw = unescapeXml(parseXmlTag("identity_id", block));
+    if (!faceId || !identityRaw) continue;
+    const identityId = replaceZeroUUID(mapSocialAccountId(identityRaw));
+    faceRejectionsBatch.push({ faceId, identityId, createdAt: parseOptDate(block, "created_at") ?? new Date() });
+  }
+  importedCounts.faceClusterRejections += await insertBatchWithFallback(
+    faceClusterRejections,
+    faceRejectionsBatch,
+    "face_cluster_rejections"
+  );
 
   // ── Face pair dismissals ──
   const faceDismissalsBatch: (typeof facePairDismissals.$inferInsert)[] = [];
@@ -3050,6 +3448,8 @@ export async function executeImportXml(
       createdAt: parseOptDate(block, "created_at") ?? new Date(),
       startedAt: parseOptDate(block, "started_at"),
       finishedAt: parseOptDate(block, "finished_at"),
+      scanMode: parseOptStr(block, "scan_mode"),
+      scanReceivedAt: parseOptDate(block, "scan_received_at"),
     });
   }
   importedCounts.trackingJobs += await insertBatchWithFallback(trackingJobs, trackingJobsBatch, "tracking_jobs");
@@ -3228,6 +3628,131 @@ export async function executeImportXml(
   }
   importedCounts.geocodes += await insertBatchWithFallback(geocodes, geocodesBatch, "geocodes");
 
+  // ── Events (exported oldest first, so a parent is always inserted before its children) ──
+  const existingEventIds = new Set((await db.select({ id: events.id }).from(events)).map(e => e.id));
+  const eventsBatch: (typeof events.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "events", "event")) {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const type = unescapeXml(parseXmlTag("type", block));
+    const title = unescapeXml(parseXmlTag("title", block));
+    if (!id || !type || !title || existingEventIds.has(id)) continue;
+    const parentRaw = parseOptStr(block, "parent_event_id");
+    eventsBatch.push({
+      id,
+      type,
+      category: (parseOptStr(block, "category") || "application") as EventCategory,
+      severity: (parseOptStr(block, "severity") || "info") as EventSeverity,
+      title,
+      subTitle: parseOptStr(block, "sub_title"),
+      log: parseOptJson<EventLogEntry[]>(block, "log", []),
+      seenAt: parseOptDate(block, "seen_at"),
+      acknowledgedAt: parseOptDate(block, "acknowledged_at"),
+      aiSeenAt: parseOptDate(block, "ai_seen_at"),
+      parentEventId: parentRaw && existingEventIds.has(parentRaw) ? parentRaw : null,
+      personIds: parseOptJson<string[]>(block, "person_ids", []).map(replaceZeroUUID),
+      socialAccountIds: parseOptJson<string[]>(block, "social_account_ids", []).map(mapSocialAccountId),
+      nextSteps: parseOptStr(block, "next_steps"),
+      createdAt: parseOptDate(block, "created_at") ?? new Date(),
+      updatedAt: parseOptDate(block, "updated_at") ?? new Date(),
+    });
+    existingEventIds.add(id);
+  }
+  importedCounts.events += await insertBatchWithFallback(events, eventsBatch, "events");
+
+  // ── Social account daily stats ──
+  const dailyStatsBatch: (typeof socialAccountDailyStats.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "social_account_daily_stats", "daily_stat")) {
+    const day = unescapeXml(parseXmlTag("day", block));
+    const totalAccounts = parseOptInt(block, "total_accounts");
+    if (!day || totalAccounts == null) continue;
+    dailyStatsBatch.push({
+      day: day.slice(0, 10),
+      totalAccounts,
+      checkedAccounts: parseOptInt(block, "checked_accounts"),
+      postsCheckedAccounts: parseOptInt(block, "posts_checked_accounts"),
+      createdAt: parseOptDate(block, "created_at") ?? new Date(),
+    });
+  }
+  importedCounts.socialAccountDailyStats += await insertBatchWithFallback(
+    socialAccountDailyStats,
+    dailyStatsBatch,
+    "social_account_daily_stats"
+  );
+
+  // ── Account merges (lets a merge still be undone after a restore) ──
+  const mergesBatch: (typeof accountMerges.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "account_merges", "account_merge")) {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const survivorId = unescapeXml(parseXmlTag("survivor_id", block));
+    const duplicateId = unescapeXml(parseXmlTag("duplicate_id", block));
+    const duplicateSnapshot = parseOptJson<any>(block, "duplicate_snapshot", null);
+    const moved = parseOptJson<any>(block, "moved", null);
+    if (!id || !survivorId || !duplicateId || duplicateSnapshot == null || moved == null) continue;
+    mergesBatch.push({
+      id,
+      survivorId: mapSocialAccountId(survivorId),
+      duplicateId: mapSocialAccountId(duplicateId),
+      mergeCommitHash: parseOptStr(block, "merge_commit_hash"),
+      duplicateSnapshot,
+      moved,
+      origin: parseOptStr(block, "origin") || "local",
+      mergedAt: parseOptDate(block, "merged_at") ?? new Date(),
+      undoneAt: parseOptDate(block, "undone_at"),
+      undoneByAdmin: parseOptStr(block, "undone_by_admin"),
+    });
+  }
+  importedCounts.accountMerges += await insertBatchWithFallback(accountMerges, mergesBatch, "account_merges");
+
+  // ── Centrifuge blocklist ──
+  const blocklistBatch: (typeof centrifugeBlocklist.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "centrifuge_blocklist", "blocklist_entry")) {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const reason = unescapeXml(parseXmlTag("reason", block));
+    if (!id || !reason) continue;
+    const accountId = mapSocialAccountId(parseOptStr(block, "account_id"));
+    blocklistBatch.push({
+      id,
+      centrifugeId: parseOptStr(block, "centrifuge_id"),
+      accountId: accountId && existingSocialAccountUuids.has(accountId) ? accountId : null,
+      typeId: parseOptStr(block, "type_id"),
+      platformUserId: parseOptStr(block, "platform_user_id"),
+      username: parseOptStr(block, "username"),
+      reason,
+      createdAt: parseOptDate(block, "created_at") ?? new Date(),
+    });
+  }
+  importedCounts.centrifugeBlocklist += await insertBatchWithFallback(centrifugeBlocklist, blocklistBatch, "centrifuge_blocklist");
+
+  // ── Centrifuge analysis history ──
+  const analysisBatch: (typeof centrifugeAnalysisHistory.$inferInsert)[] = [];
+  for (const block of sectionEntries(xml, "centrifuge_analysis_history", "analysis_entry")) {
+    const id = unescapeXml(parseXmlTag("id", block));
+    const target = unescapeXml(parseXmlTag("target", block));
+    const kind = unescapeXml(parseXmlTag("kind", block));
+    const commitHash = unescapeXml(parseXmlTag("commit_hash", block));
+    const result = parseOptJson<any>(block, "result", null);
+    const acceptedAt = parseOptDate(block, "accepted_at");
+    if (!id || !target || !kind || !commitHash || result == null || !acceptedAt) continue;
+    analysisBatch.push({
+      id,
+      target,
+      kind,
+      commitHash,
+      basedOn: parseOptStr(block, "based_on") ?? "",
+      model: parseOptStr(block, "model") ?? "",
+      authorInstance: parseOptStr(block, "author_instance"),
+      authorNickname: parseOptStr(block, "author_nickname"),
+      result,
+      acceptedAt,
+      isOwn: parseOptBool(block, "is_own", false),
+    });
+  }
+  importedCounts.centrifugeAnalysisHistory += await insertBatchWithFallback(
+    centrifugeAnalysisHistory,
+    analysisBatch,
+    "centrifuge_analysis_history"
+  );
+
   await onProgress?.(88, "Importing follow graph & history…");
 
   // ── Social follows (explicit <social_follows> section + edges from <social_account> and <social_network_snapshot>) ──
@@ -3343,6 +3868,12 @@ export async function executeImportXml(
         previousImageUrl: parseOptStr(block, "previous_image_url"),
         imageChange: parseOptStr(block, "image_change"),
         delta: delta as SocialAccountHistoryDelta | null,
+        commitHash: parseOptStr(block, "commit_hash"),
+        authorInstance: parseOptStr(block, "author_instance"),
+        authorNickname: parseOptStr(block, "author_nickname"),
+        isAnalysis: parseOptBool(block, "is_analysis", false),
+        analysisKind: parseOptStr(block, "analysis_kind"),
+        analysisModel: parseOptStr(block, "analysis_model"),
       });
     }
     importedCounts.socialAccountHistory += await insertBatchWithFallback(
@@ -3446,6 +3977,23 @@ export async function executeImportXml(
   return { imported: importedCounts, skipped: skippedCounts };
 }
 
+/** fs.readFile stops at 2 GiB; full backups are bigger, so read them in pieces. */
+export async function readLargeFile(filePath: string, size: number): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(size);
+  const fh = await fs.promises.open(filePath, "r");
+  try {
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await fh.read(buf, offset, Math.min(1 << 30, size - offset), offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return offset === size ? buf : buf.subarray(0, offset);
+  } finally {
+    await fh.close();
+  }
+}
+
 async function processImportXmlTask(taskId: string, payload: {
   xml?: string;
   filePath?: string;
@@ -3462,7 +4010,7 @@ async function processImportXmlTask(taskId: string, payload: {
       try {
         const stat = await fs.promises.stat(fullPath);
         if (stat.isFile()) {
-          xml = await fs.promises.readFile(fullPath);
+          xml = await readLargeFile(fullPath, stat.size);
         }
       } catch {
         // File does not exist or cannot be read

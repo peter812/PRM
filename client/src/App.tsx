@@ -14,6 +14,7 @@ import { MobileBottomNav } from "@/components/mobile-bottom-nav";
 import { UniversalAddButton } from "@/components/universal-add-button";
 import { useThemeSync } from "@/lib/theme";
 import { StatusDot } from "@/components/status-dot";
+import { RecentChangesButton } from "@/components/recent-changes";
 import { TaskTrackerModal } from "@/components/task-tracker-modal";
 import { PrmS3StatusGuard } from "@/components/prm-s3-status";
 import { Button } from "@/components/ui/button";
@@ -452,6 +453,7 @@ function AppLayout() {
                     <>
                       {/* On mobile the add menu lives in the bottom nav. */}
                       <UniversalAddButton className="hidden md:inline-flex" />
+                      <RecentChangesButton />
                       <StatusDot />
                       <div className="hidden md:flex items-center gap-1">
                         {isSectionPage ? (

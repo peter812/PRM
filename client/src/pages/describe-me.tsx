@@ -57,7 +57,7 @@ export default function DescribeMePage() {
   const [newTagInput, setNewTagInput] = useState("");
   const [isAddingTag, setIsAddingTag] = useState(false);
 
-  const { data: settings } = useQuery<{ whisperSource?: "prm-compute" | "external" | null }>({
+  const { data: settings } = useQuery<{ whisperSource?: "prm-compute" | null }>({
     queryKey: ["/api/ai/settings"],
   });
   const whisperConfigured = !!settings?.whisperSource;
@@ -696,10 +696,6 @@ export default function DescribeMePage() {
             Describe Me needs speech-to-text. Connect PRM-Compute under{" "}
             <Link href="/settings/recognition" className="underline">
               Settings → Recognition
-            </Link>
-            , or set a Whisper server URL under{" "}
-            <Link href="/settings/intelligence" className="underline">
-              Settings → Intelligence
             </Link>
             .
           </p>

@@ -629,11 +629,14 @@ export async function enqueueFullPost(tx: DbExec, postId: string, source: string
     }
     media = out;
   }
+  // DECISION: stamp the post with when PRM last wrote it, not "now". Centrifuge fields are
+  // newest-wins by observedAt, so stamping old bootstrap data as new would let it overwrite what a
+  // longer-running instance has seen since.
   await enqueuePostChanges(tx, {
     postId: row.id,
     before: null,
     source,
-    observedAt: new Date(),
+    observedAt: row.updatedAt ?? row.createdAt ?? new Date(),
     media,
   });
 }
@@ -726,11 +729,13 @@ export async function enqueueFullHighlight(tx: DbExec, highlightId: string, sour
   if (!centrifugeEnabled()) return;
   const [row] = await tx.select().from(instagramHighlights).where(eq(instagramHighlights.id, highlightId)).limit(1);
   if (!row || row.centrifugeId || (await hasQueuedCreate(tx, "highlight", row.id))) return;
+  // DECISION: as for posts, stamp with when PRM last saw the set (or saw it deleted), not "now".
+  const seen = row.deletedSeenAt && row.deletedSeenAt > row.lastSeenAt ? row.deletedSeenAt : row.lastSeenAt;
   await enqueueHighlightChanges(tx, {
     highlightId,
     before: null,
     source,
-    observedAt: new Date(),
+    observedAt: seen ?? new Date(),
   });
 }
 

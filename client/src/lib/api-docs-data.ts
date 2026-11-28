@@ -1011,7 +1011,7 @@ eventSource.onmessage = (e) => console.log(e.data);`
           method: "POST",
           path: "/api/ai/transcribe-audio",
           summary: "Transcribe audio (Whisper)",
-          description: "Transcribes an uploaded audio file using the local Whisper service.",
+          description: "Transcribes an uploaded audio file using PRM-Compute's built-in Whisper.",
           body: `// Multipart Form Data:
 // - audio: file (wav, mp3, m4a, webm)
 // - language: string (optional, e.g. "en")`,

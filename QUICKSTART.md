@@ -64,14 +64,14 @@ On first visit, you'll be guided through creating your admin account.
 
 **Start scripts**
 
-`start-dev.sh` / `start-dev.bat` starts the Whisper speech-to-text container
-(`docker-compose.whisper.yml`) and then `npm run dev` — use this instead of
-`npm run dev` when you want dictation / Describe Me to work. Postgres is
-whatever `DATABASE_URL` points at.
+`start-dev.sh` / `start-dev.bat` checks for `.env` and runs `npm run dev`.
+Postgres is whatever `DATABASE_URL` points at.
 
-`start-prod.sh` / `start-prod.bat` brings up app + Whisper + Postgres in Docker
-(`docker-compose.prod.yml`). The Whisper model (`WHISPER_MODEL` in `.env`) is
-downloaded once, in the background, on first start.
+`start-prod.sh` / `start-prod.bat` brings up app + Postgres in Docker
+(`docker-compose.prod.yml`).
+
+Speech-to-text (dictation, Describe Me) runs on PRM-Compute's built-in
+Whisper; connect PRM-Compute in Settings → Recognition.
 
 ---
 
@@ -288,7 +288,7 @@ Logs go to `.prm-dev\logs\` (`update-*.log` for the script, `app-*.log` for the 
 
 ## Production Deployment
 
-For production deployment with Docker, see [DOCKER.md](DOCKER.md) which uses `docker-compose.prod.yml` (`Dockerfile.production`, bundled Postgres and Whisper).
+For production deployment with Docker, see [DOCKER.md](DOCKER.md) which uses `docker-compose.prod.yml` (`Dockerfile.production`, bundled Postgres).
 
 ---
 

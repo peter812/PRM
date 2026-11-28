@@ -17,7 +17,8 @@ const MARKS = { seen: "seenAt", acknowledged: "acknowledgedAt" } as const;
 export function registerRoutes(app: Express) {
   // GET /api/events?category=social&severity=warning,critical&limit=&offset=
   // Newest top-level events matching the filters (paged), followed by their
-  // sub-events; the client nests those under parentEventId.
+  // sub-events; the client nests those under parentEventId. X-Total-Count and
+  // X-Unseen-Count give the filtered top-level totals for paging.
   app.get("/api/events", requireAuth, async (req, res) => {
     try {
       const rawLimit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : NaN;
@@ -27,19 +28,21 @@ export function registerRoutes(app: Express) {
       const categories = listParam(req.query.category, EVENT_CATEGORIES);
       const severities = listParam(req.query.severity, EVENT_SEVERITIES);
 
-      const parents = await db
-        .select()
-        .from(events)
-        .where(
-          and(
-            isNull(events.parentEventId),
-            categories ? inArray(events.category, categories) : undefined,
-            severities ? inArray(events.severity, severities) : undefined,
-          ),
-        )
-        .orderBy(desc(events.createdAt))
-        .limit(limit)
-        .offset(offset);
+      const where = and(
+        isNull(events.parentEventId),
+        categories ? inArray(events.category, categories) : undefined,
+        severities ? inArray(events.severity, severities) : undefined,
+      );
+      const [parents, [counts]] = await Promise.all([
+        db.select().from(events).where(where).orderBy(desc(events.createdAt)).limit(limit).offset(offset),
+        db
+          .select({
+            total: sql<number>`count(*)::int`,
+            unseen: sql<number>`count(*) filter (where ${events.seenAt} is null)::int`,
+          })
+          .from(events)
+          .where(where),
+      ]);
       const children = parents.length
         ? await db
             .select()
@@ -47,6 +50,8 @@ export function registerRoutes(app: Express) {
             .where(inArray(events.parentEventId, parents.map((e) => e.id)))
             .orderBy(desc(events.createdAt))
         : [];
+      // Totals for the whole filtered set (top-level only) ride in headers so the body stays an array.
+      res.set({ "X-Total-Count": String(counts.total), "X-Unseen-Count": String(counts.unseen) });
       res.json([...parents, ...children]);
     } catch (error) {
       console.error("Error fetching events:", error);
