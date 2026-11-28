@@ -5,6 +5,7 @@ import { clearHandshakeCache, getHandshake } from "./handshake";
 import { startMediaJobs, stopMediaJobs } from "./media-jobs";
 import { startPhashBackfill, stopPhashBackfill } from "./phash-backfill";
 import { startPullWorker, stopPullWorker } from "./pull-worker";
+import { startSlideBackfill, stopSlideBackfill } from "./slide-backfill";
 import { startPushWorker, stopPushWorker } from "./push-worker";
 import { loadCentrifugeSettings, recordSyncedEndpoint } from "./settings";
 
@@ -51,6 +52,8 @@ export async function startCentrifuge(): Promise<void> {
     startMediaJobs();
     // One-time: send Centrifuge the pHash of pictures pushed before intents carried one. A no-op once done.
     startPhashBackfill();
+    // One-time: re-send slides whose upload failed when the post was pushed. A no-op once done.
+    startSlideBackfill();
   } catch (err) {
     log(`[Centrifuge] failed to start workers: ${errMessage(err)}`);
   }
@@ -64,6 +67,7 @@ export function stopCentrifuge(): void {
   stopPullWorker();
   stopMediaJobs();
   stopPhashBackfill();
+  stopSlideBackfill();
   clearHandshakeCache();
 }
 

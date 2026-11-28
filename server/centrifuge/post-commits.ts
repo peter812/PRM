@@ -641,6 +641,78 @@ export async function enqueueFullPost(tx: DbExec, postId: string, source: string
   });
 }
 
+/** One stored slide to Centrifuge: by key when the photo row has its dimensions, else from its bytes. */
+async function uploadStoredSlide(s: StoredSlide): Promise<PostMedia | null> {
+  if (s.widthPx && s.heightPx && keyFromLocation(s.location)) {
+    return uploadSlide({
+      index: s.index,
+      location: s.location,
+      width: s.widthPx,
+      height: s.heightPx,
+      mime: s.mime,
+      phash: s.perceptualHash,
+    });
+  }
+  const { buffer, mimeType } = await fetchImageBuffer(s.location);
+  return uploadSlide({ index: s.index, buffer, mime: mimeType, phash: s.perceptualHash });
+}
+
+/**
+ * For a post already on Centrifuge: uploads each stored slide that never got a sha256 (its upload
+ * failed when the post was captured, and nothing retried it). Run before the transaction that hands
+ * the result to enqueueMissingSlides. Null when there is nothing to send or the post isn't shareable.
+ */
+export async function uploadMissingSlides(
+  exec: DbExec,
+  postId: string,
+): Promise<{ media: PostMedia[]; failed: number } | null> {
+  if (!centrifugeEnabled()) return null;
+  const row = await loadPostRow(exec, postId);
+  if (!row || !row.centrifugeId) return null;
+  if (!(await mayPushAccount(row.socialAccountId, exec))) return null;
+  const shas = row.mediaSha256s ?? [];
+  const missing = (await storedSlidesOf(exec, row)).filter((s) => !shas[s.index]);
+  if (missing.length === 0) return null;
+
+  const media: PostMedia[] = [];
+  let failed = 0;
+  for (const s of missing) {
+    try {
+      const m = await uploadStoredSlide(s);
+      if (m) media.push(m);
+      else failed++;
+    } catch (err) {
+      failed++;
+      logFailure(`resend of slide ${s.index} of post ${row.id} failed`, err);
+    }
+  }
+  return { media, failed };
+}
+
+/**
+ * Queues the media ops for slides uploadMissingSlides sent. Only those slots change, so the commit
+ * carries only media ops. DECISION: stamped with when PRM last wrote the post, as enqueueFullPost
+ * does, so a resend never outranks what another instance has seen since.
+ */
+export async function enqueueMissingSlides(
+  tx: DbExec,
+  postId: string,
+  source: string,
+  media: PostMedia[],
+): Promise<void> {
+  if (!centrifugeEnabled() || media.length === 0) return;
+  const row = await loadPostRow(tx, postId);
+  if (!row || !row.centrifugeId) return;
+  const before = await loadPostState(tx, postId);
+  await enqueuePostChanges(tx, {
+    postId,
+    before,
+    source,
+    observedAt: row.updatedAt ?? row.createdAt ?? new Date(),
+    media,
+  });
+}
+
 // ── Highlights ────────────────────────────────────────────────────────────────
 
 const EMPTY_HIGHLIGHT: HighlightState = { fields: {} };
