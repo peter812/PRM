@@ -21,9 +21,15 @@ WORKDIR /app
 
 COPY package*.json ./
 COPY vendor ./vendor
-RUN npm ci --omit=dev && npm cache clean --force
+# drizzle-kit (a devDependency) is needed at runtime: first start on an empty
+# database runs `npm run db:push`, which also reads drizzle.config.ts and shared/.
+RUN npm ci --omit=dev \
+  && npm install --no-save --include=dev drizzle-kit@0.31.10 \
+  && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
+COPY drizzle.config.ts ./
+COPY shared ./shared
 
 # Dirs the server writes under process.cwd(); compose mounts volumes over them.
 # prm-app-knowledge.csv is created by the server on first use, so /app must be writable too.

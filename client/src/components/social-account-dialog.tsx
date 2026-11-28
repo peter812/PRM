@@ -35,6 +35,7 @@ import { URL_TYPE_MAPPINGS } from "@/lib/constants";
 import { insertSocialAccountSchema, INSTAGRAM_TYPE_ID, type SocialAccountType, type SocialAccount, type SocialAccountWithCurrentProfile } from "@shared/schema";
 import { z } from "zod";
 import { ImageUpload } from "./image-upload";
+import { InterestLevelSelect } from "./interest-level-badge";
 import { Upload, FileText, X } from "lucide-react";
 
 const socialAccountFormSchema = insertSocialAccountSchema.extend({
@@ -73,6 +74,7 @@ export function SocialAccountDialog({
   const [selectedTypeId, setSelectedTypeId] = useState<string>("");
   const [isTypeAutoSelected, setIsTypeAutoSelected] = useState(false);
   const [selectedXmlFile, setSelectedXmlFile] = useState<File | null>(null);
+  const [interestLevel, setInterestLevel] = useState("none");
 
   // Tracking job checkboxes (add mode only)
   const [queueInfo, setQueueInfo] = useState(true);
@@ -114,6 +116,7 @@ export function SocialAccountDialog({
       if (isEdit && account) {
         setImageUrl(account.currentProfile?.imageUrl || null);
         setSelectedTypeId(account.typeId || "");
+        setInterestLevel(account.interestLevel || "none");
         form.reset({
           username: account.username,
           nickname: account.currentProfile?.nickname || "",
@@ -131,6 +134,7 @@ export function SocialAccountDialog({
         const defaultTypeId = instagramType?.id || "";
         setSelectedTypeId(defaultTypeId);
         setSelectedXmlFile(null);
+        setInterestLevel("none");
         setQueueInfo(queueTrackingByDefault);
         setQueuePosts(queueTrackingByDefault);
         setQueueFollows(queueTrackingByDefault);
@@ -217,6 +221,8 @@ export function SocialAccountDialog({
           imageUrl: imageUrl || null,
           typeId: selectedTypeId && selectedTypeId !== "none" ? selectedTypeId : null,
           groupId: (data as any).groupId || null,
+          // Only send a changed level: the server resets the scan cadence on any level write.
+          ...(interestLevel !== (account.interestLevel || "none") ? { interestLevel } : {}),
         });
       } else {
         const res = await apiRequest("POST", "/api/social-accounts", {
@@ -224,7 +230,12 @@ export function SocialAccountDialog({
           imageUrl: imageUrl || null,
           typeId: selectedTypeId && selectedTypeId !== "none" ? selectedTypeId : null,
         });
-        return res.json();
+        const created = await res.json();
+        // Tracking level goes through PATCH so the scan schedule is set up.
+        if (interestLevel !== "none") {
+          await apiRequest("PATCH", `/api/social-accounts/${created.id}`, { interestLevel });
+        }
+        return created;
       }
     },
     onSuccess: (data) => {
@@ -409,6 +420,11 @@ export function SocialAccountDialog({
           </Select>
         </FormItem>
 
+        <FormItem>
+          <FormLabel>Interest Level</FormLabel>
+          <InterestLevelSelect value={interestLevel} onChange={setInterestLevel} className="w-full" />
+        </FormItem>
+
         <div className="flex gap-3 pt-4 border-t justify-end">
           <Button
             type="button"
@@ -472,6 +488,12 @@ export function SocialAccountDialog({
             </FormItem>
           )}
         />
+
+        {/* Interest level — drives how often the account is re-scanned */}
+        <FormItem>
+          <FormLabel>Interest Level</FormLabel>
+          <InterestLevelSelect value={interestLevel} onChange={setInterestLevel} className="w-full" />
+        </FormItem>
 
         {/* Tracking job checkboxes — only for Instagram */}
         {isInstagramSelected && (

@@ -880,10 +880,12 @@ export function registerStories(app: Express) {
     const importer = await importerFor(req, res);
     if (!importer) return;
     let username: string | null = null;
+    let reachable = false;
     try {
       const apiUrl = storiesServiceUrl(importer);
       if (apiUrl) {
         const upstream = await fetch(`${apiUrl}/whoami`, { method: "POST", headers: storiesServiceHeaders(importer), redirect: "error", signal: AbortSignal.timeout(5_000) });
+        reachable = upstream.ok;
         const body = (await upstream.json().catch(() => ({}))) as { username?: unknown };
         if (typeof body.username === "string" && body.username) username = body.username;
       }
@@ -893,7 +895,8 @@ export function registerStories(app: Express) {
     } catch {
       // Service offline: keep showing the account from the last run.
     }
-    res.json({ username: username ?? importer.lastUsername });
+    // loggedInAs is what the service said just now; username falls back to the last run.
+    res.json({ username: username ?? importer.lastUsername, reachable, loggedInAs: username });
   });
 
   // Settings page: trigger this importer's run outside its nightly window.

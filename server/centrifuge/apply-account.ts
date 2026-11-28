@@ -7,6 +7,7 @@ import {
   socialFollows,
   type SentNote,
   type SocialAccount,
+  type SocialAccountHistory,
 } from "@shared/schema";
 import {
   applySnapshot as applyFollowSnapshot,
@@ -214,13 +215,17 @@ export async function applySocialAccountCommit(
   await tx.update(socialAccounts).set(updates).where(eq(socialAccounts.id, localId));
 }
 
+/**
+ * Applies a pulled follow batch inside `tx`. Returns what the caller hands to
+ * applySnapshotRules once `tx` commits, or null when nothing was applied.
+ */
 export async function applyFollowBatchCommit(
   tx: DbExec,
   c: StoredCommit,
   createdStubs?: string[],
-): Promise<void> {
+): Promise<{ socialAccountId: string; entry: SocialAccountHistory } | null> {
   const ownerId = await matchAccount(tx, c.entityId);
-  if (!ownerId) return;
+  if (!ownerId) return null;
 
   const addedFollowers: string[] = [];
   const removedFollowers: string[] = [];
@@ -248,7 +253,7 @@ export async function applyFollowBatchCommit(
     }
   }
 
-  if (!touchedFollowers && !touchedFollowing) return;
+  if (!touchedFollowers && !touchedFollowing) return null;
 
   const scope =
     touchedFollowers && touchedFollowing
@@ -302,4 +307,5 @@ export async function applyFollowBatchCommit(
       })
       .where(eq(socialAccountHistory.id, entry.id));
   }
+  return { socialAccountId: ownerId, entry };
 }

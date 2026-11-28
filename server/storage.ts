@@ -3771,6 +3771,13 @@ export class DatabaseStorage implements IStorage {
       .where(eq(socialAccounts.id, id))
       .returning();
     if (account) syncEntityInBackground("social_account", id);
+    // An account just given to the me person brings its existing edges under the "me" rule.
+    // Rare, so the whole-graph pass the boot runs. Dynamic import: tracking imports storage.
+    if (account && updateFields.ownerUuid && updateFields.ownerUuid === (await this.getMePersonId())) {
+      void import("./tracking")
+        .then((t) => t.applyMeRule())
+        .catch((err) => console.error("applyMeRule after owner change failed:", err));
+    }
     return account || undefined;
   }
 

@@ -10,6 +10,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { isValidHexColor } from "@/lib/utils";
 import { asLevel } from "@/components/interest-level-badge";
 import { OsintChipDialog } from "@/components/osint-results";
+import { useOsintEnabled } from "@/hooks/use-osint-enabled";
 import { INTEREST_LEVEL_COLOR, INTEREST_LEVEL_LABEL } from "@shared/interest-level";
 import { OSINT_TOOLS, type OsintResults, type OsintTargetType } from "@shared/osint-tools";
 import type { OsintRuns, PersonWithRelations, SocialAccountType } from "@shared/schema";
@@ -18,9 +19,10 @@ import type { OsintRuns, PersonWithRelations, SocialAccountType } from "@shared/
 export function PersonSocialAccountsCard({ person }: { person: PersonWithRelations }) {
   const accounts = person.socialAccounts ?? [];
   const { data: types = [] } = useQuery<SocialAccountType[]>({ queryKey: ["/api/social-account-types"] });
+  const osintEnabled = useOsintEnabled();
   const { data: results = {} } = useQuery<Record<string, OsintResults>>({
     queryKey: ["/api/osint/results", { socialAccountIds: accounts.map((a) => a.id).join(",") }],
-    enabled: accounts.length > 0,
+    enabled: osintEnabled && accounts.length > 0,
   });
 
   return (
@@ -39,9 +41,11 @@ export function PersonSocialAccountsCard({ person }: { person: PersonWithRelatio
                 </Badge>
                 <Link href={`/social-accounts/${a.id}`} className="font-medium truncate hover:underline">@{a.username}</Link>
                 <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${INTEREST_LEVEL_COLOR[level]}`} title={`Tracking: ${INTEREST_LEVEL_LABEL[level]}`} />
-                <span className="ml-auto">
-                  <OsintChipDialog title={`@${a.username}`} results={results[a.id]} request={{ socialAccountId: a.id }} />
-                </span>
+                {osintEnabled && (
+                  <span className="ml-auto">
+                    <OsintChipDialog title={`@${a.username}`} results={results[a.id]} request={{ socialAccountId: a.id }} />
+                  </span>
+                )}
               </div>
             );
           })}

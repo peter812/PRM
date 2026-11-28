@@ -20,6 +20,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
+import { useOsintEnabled } from "@/hooks/use-osint-enabled";
 import { withImageSize } from "@shared/image-size";
 
 const PAGE_SIZE = 100;
@@ -88,6 +89,7 @@ function useMark() {
 
 export default function EventsPage() {
   const [category, setCategory] = useState<CategoryTab>("all");
+  const osintEnabled = useOsintEnabled();
   const [severities, setSeverities] = useState<EventSeverity[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(window.location.search).get("event"));
 
@@ -138,7 +140,7 @@ export default function EventsPage() {
             <TabsList>
               <TabsTrigger value="all">All</TabsTrigger>
               <TabsTrigger value="application">Application</TabsTrigger>
-              <TabsTrigger value="osint">OSINT</TabsTrigger>
+              {osintEnabled && <TabsTrigger value="osint">OSINT</TabsTrigger>}
               <TabsTrigger value="social">Social</TabsTrigger>
             </TabsList>
           </Tabs>

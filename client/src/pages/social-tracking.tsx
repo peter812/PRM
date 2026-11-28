@@ -29,6 +29,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { useToast } from "@/hooks/use-toast";
 import { RECENT_CHECK_HOURS, TRACKING_KIND_LABEL, TRACKING_MENTIONS_CREATE_KEY, TRACKING_MENTIONS_QUEUE_INFO_KEY, trackingBlocker, type TrackingKind } from "@shared/interest-level";
 import { OSINT_TOOLS } from "@shared/osint-tools";
+import { useOsintEnabled } from "@/hooks/use-osint-enabled";
 
 interface Batch {
   id: string;
@@ -117,7 +118,7 @@ interface Upcoming {
 type ScanForecastResponse = { overdue: number; hours: { at: string; count: number }[] };
 
 /** Accounts whose scheduled scan comes due on each of the next 7 local days, plus those already overdue. */
-function ScanForecastCard() {
+export function ScanForecastCard() {
   const { data } = useQuery<ScanForecastResponse>({ queryKey: ["/api/tracking/scan-forecast"], refetchInterval: 60000 });
   const start = new Date();
   start.setHours(0, 0, 0, 0);
@@ -895,6 +896,7 @@ function OsintTrackingCard() {
 
 export default function SocialTrackingPage() {
   const { toast } = useToast();
+  const osintEnabled = useOsintEnabled();
   const { data, isLoading } = useQuery<FollowingStatus>({
     queryKey: STATUS_KEY,
     // Keep counting while a batch drains; a page left open otherwise costs one request a minute.
@@ -952,7 +954,7 @@ export default function SocialTrackingPage() {
       <UpcomingCard />
       <AccountTrackingCard />
       <MentionedAccountsCard />
-      <OsintTrackingCard />
+      {osintEnabled && <OsintTrackingCard />}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Everyone I follow</CardTitle>

@@ -1,3 +1,4 @@
+import { useStoriesSetup } from "@/hooks/use-prm-stories-setup";
 import {
   Users,
   Users2,
@@ -28,6 +29,7 @@ import {
   BarChart3,
   GalleryVertical,
   Bell,
+  Rocket,
 } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -223,7 +225,14 @@ export function AppSidebar() {
     queryKey: ["/api/git/branch"],
   });
 
-  const displayedMenuItems = demosEnabled ? menuItems : menuItems.filter(item => item.title !== "Demos");
+  const { data: storiesSetup } = useStoriesSetup();
+
+  // "Setup PRM-stories" leads the Social Accounts pages until that setup is done.
+  const displayedMenuItems = (demosEnabled ? menuItems : menuItems.filter(item => item.title !== "Demos")).map((item) =>
+    item.title === "Social Accounts" && storiesSetup?.needed
+      ? { ...item, subItems: [{ title: "Setup PRM-stories", url: "/social-accounts/setup-stories", icon: Rocket }, ...(item.subItems ?? [])] }
+      : item,
+  );
 
   const handleSettingsClick = () => {
     navigate("/settings");

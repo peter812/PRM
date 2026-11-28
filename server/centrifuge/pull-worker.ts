@@ -4,6 +4,7 @@ import { db } from "../db";
 import { log } from "../vite";
 import { pollAlerts } from "./alerts";
 import { applyAnalysisCommit } from "./analysis/apply";
+import { applySnapshotRules } from "../social-account-history";
 import { applyFollowBatchCommit, applySocialAccountCommit } from "./apply-account";
 import { isBlocked, isIdentityBlocked } from "./blocklist";
 import { noteSyncFailure, noteSyncSuccess } from "./cf-events";
@@ -144,14 +145,14 @@ async function isCommitBlocked(c: StoredCommit): Promise<boolean> {
   return false;
 }
 
-async function dispatchCommit(tx: DbExec, c: StoredCommit, createdStubs: string[]): Promise<void> {
+/** Returns a follow batch's applied entry, for applySnapshotRules once `tx` commits. */
+async function dispatchCommit(tx: DbExec, c: StoredCommit, createdStubs: string[]) {
   switch (c.entityType) {
     case "social_account":
       await applySocialAccountCommit(tx, c);
       break;
     case "follow_batch":
-      await applyFollowBatchCommit(tx, c, createdStubs);
-      break;
+      return applyFollowBatchCommit(tx, c, createdStubs);
     case "post": {
       const localAccountId = c.accountId ? await matchAccount(tx, c.accountId) : null;
       if (localAccountId) {
@@ -231,14 +232,22 @@ async function runCycle(): Promise<number> {
 
       try {
         let applied = false;
+        let follows = null as Awaited<ReturnType<typeof dispatchCommit>>;
         await db.transaction(async (tx) => {
           if (await pullPolicyAllows(tx, c, pullPolicy)) {
-            await dispatchCommit(tx, c, createdStubs);
+            follows = (await dispatchCommit(tx, c, createdStubs)) ?? null;
             applied = true;
           }
           await setState(STATE_KEYS.lastPulledSeq, String(c.seq), tx);
         });
         if (applied) totalApplied += 1;
+        // Pulled edges get the same "me" rule a local import does, now that they are committed.
+        if (follows) {
+          const { socialAccountId, entry } = follows;
+          await applySnapshotRules({ socialAccountId }, entry).catch((err) =>
+            pullLog(`me rule after commit seq=${c.seq} failed: ${errMessage(err)}`),
+          );
+        }
       } catch (err) {
         const msg = errMessage(err);
         pullLog(`commit seq=${c.seq} (${c.hash}) failed to apply: ${msg}`);

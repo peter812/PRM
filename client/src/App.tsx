@@ -72,6 +72,7 @@ const SearchPage = lazy(() => import("@/pages/search"));
 const MessageChunkRedirect = lazy(() => import("@/pages/message-chunk-redirect"));
 const PendingSocialImportsPage = lazy(() => import("@/pages/pending-social-imports"));
 const SocialTrackingPage = lazy(() => import("@/pages/social-tracking"));
+const PrmStoriesSetupPage = lazy(() => import("@/pages/prm-stories-setup"));
 const SocialAccountsIssuesPage = lazy(() => import("@/pages/social-accounts-issues"));
 const SocialPostsFeedPage = lazy(() => import("@/pages/social-posts-feed"));
 const InstagramSummariesPage = lazy(() => import("@/pages/instagram-summaries"));
@@ -219,6 +220,7 @@ function Router() {
         <ProtectedRoute path="/social-accounts" component={SocialAccountsList} />
         <ProtectedRoute path="/social-accounts/pending-imports" component={PendingSocialImportsPage} />
         <ProtectedRoute path="/social-accounts/tracking" component={SocialTrackingPage} />
+        <ProtectedRoute path="/social-accounts/setup-stories" component={PrmStoriesSetupPage} />
         <ProtectedRoute path="/social-accounts/issues" component={SocialAccountsIssuesPage} />
         <ProtectedRoute path="/social-accounts/posts" component={SocialPostsFeedPage} />
         <ProtectedRoute path="/social-accounts/summaries" component={InstagramSummariesPage} />

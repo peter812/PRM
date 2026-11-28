@@ -22,6 +22,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { useMutation } from "@tanstack/react-query";
 import { PersonSocialAccountsChips } from "@/components/person-social-accounts-chips";
 import { PersonSocialAccountsCard, PersonOsintRunsCard } from "@/components/person-osint";
+import { useOsintEnabled } from "@/hooks/use-osint-enabled";
 import { PersonTagsChips } from "@/components/person-tags-chips";
 import { PersonPhotosOverview, PersonPhotosTab } from "@/components/person-photos-tab";
 import { useToast } from "@/hooks/use-toast";
@@ -55,6 +56,7 @@ const ReferenceMatchesDialog = lazy(() => import("@/components/reference-matches
 
 export default function PersonProfile() {
   const { id } = useParams<{ id: string }>();
+  const osintEnabled = useOsintEnabled();
   const [location, navigate] = useLocation();
   const { toast } = useToast();
   const [isAddNoteOpen, setIsAddNoteOpen] = useState(false);
@@ -453,7 +455,7 @@ export default function PersonProfile() {
                 </div>
 
                 <PersonSocialAccountsCard person={person} />
-                <PersonOsintRunsCard person={person} />
+                {osintEnabled && <PersonOsintRunsCard person={person} />}
 
                 {/* Summaries: Education & Career */}
                 <Card className="p-4 space-y-3 shadow-none">

@@ -17,6 +17,7 @@ import { registerMcp } from "./routes/mcp";
 import { registerPendingImportsRoutes } from "./routes/pending-imports";
 import { registerStories } from "./routes/stories";
 import { registerTracking } from "./routes/tracking";
+import { registerStoriesSetup } from "./routes/stories-setup";
 import { registerAccountIssues } from "./routes/account-issues";
 import { registerFaceReview } from "./routes/face-review";
 import { registerFaces } from "./routes/faces";
@@ -55,6 +56,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerPendingImportsRoutes(app);
   registerStories(app);
   registerTracking(app);
+  registerStoriesSetup(app);
   registerAccountIssues(app);
   registerFaceReview(app);
   registerFaces(app);

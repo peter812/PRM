@@ -157,6 +157,30 @@ export default function OsintSettingsPage() {
       )}
 
       <div className="settings-cards-grid">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">OSINT Features</CardTitle>
+            <CardDescription>
+              Show OSINT cards, chips, and tabs on person, social account, tracking, and events pages.
+              When off, OSINT stays reachable only from Settings.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="osint-features" className="flex-1 cursor-pointer pr-4">
+                Enable OSINT features
+              </Label>
+              <Switch
+                id="osint-features"
+                checked={settings?.osint_features_enabled === "true"}
+                onCheckedChange={(checked) =>
+                  updateSettingMutation.mutate({ key: "osint_features_enabled", value: checked ? "true" : "false" })
+                }
+                data-testid="switch-osint-features"
+              />
+            </div>
+          </CardContent>
+        </Card>
         <OsintAutoScanSection
           settings={settings ?? {}}
           saveSetting={(key, value) => updateSettingMutation.mutate({ key, value })}

@@ -1314,7 +1314,7 @@ export default function SocialAccountProfile() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-                  <AccountOsintCard socialAccountId={account.id} />
+                  {appSettings?.osint_features_enabled === "true" && <AccountOsintCard socialAccountId={account.id} />}
                   <AccountSummaryCard
                     socialAccountId={account.id}
                     onOpenSummaryTab={() => handleTabChange("summary")}
