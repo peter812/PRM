@@ -1,8 +1,8 @@
 // Pulls the history Centrifuge already holds for an account PRM is following: every post and story, the
-// highlights, and the profile history (username, display name, bio, location, picture) from before PRM
-// started tracking the account. Pull-side only: nothing here writes the outbox, so a backfill never
+// highlights, and the account's whole history: every capture other instances made of its profile, followers,
+// following and posts. Pull-side only: nothing here writes the outbox, so a backfill never
 // pushes another instance's history back to Centrifuge.
-import { and, asc, eq, gt, isNotNull } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import {
   accountCommitsResponseSchema,
@@ -13,26 +13,26 @@ import {
   type PostsPageResponse,
   type StoredCommit,
 } from "@centrifuge/protocol";
-import { photos, socialAccountHistory, socialAccounts } from "@shared/schema";
+import { socialAccountHistory, socialAccountPosts, socialAccounts, type SocialAccountHistoryDelta } from "@shared/schema";
 import { db } from "../db";
 import { getCentrifugeConfig } from "./config";
+import type { DbExec } from "./db-exec";
+import {
+  accountPatch,
+  batchKey,
+  combinePatch,
+  followPatch,
+  mergeHistoryRow,
+  observedTime,
+  postPatch,
+  type HistoryPatch,
+  type Known,
+} from "./history-rows";
 import { queueMediaCopy } from "./media-jobs";
 import { applyHighlightSnapshots, applyPostSnapshots } from "./posts-apply";
 import { cfRequest } from "./transport";
 
-/** History rows the backfill writes carry this change source; one existing row means the profile part already ran. */
-export const BACKFILL_SOURCE = "centrifuge-backfill" as const;
-
 const COMMITS_PAGE = 500;
-
-type ProfileField = "username" | "nickname" | "bio" | "location" | "image";
-const TEXT_FIELDS = ["username", "nickname", "bio", "location"] as const;
-const PREVIOUS_COLUMN = {
-  username: "previousUsername",
-  nickname: "previousNickname",
-  bio: "previousBio",
-  location: "previousLocation",
-} as const;
 
 export interface BackfillResult {
   postPages: number;
@@ -71,14 +71,8 @@ export async function backfillPostsAndHighlights(
   return { postPages, highlights: highlights.highlights.length };
 }
 
-/** When Centrifuge accepted it bounds when it can have been seen; the server clamps the same way. */
-function effectiveObservedMs(c: StoredCommit): number {
-  const obs = Date.parse(c.observedAt);
-  const acc = Date.parse(c.acceptedAt);
-  if (!Number.isFinite(obs)) return acc;
-  if (!Number.isFinite(acc)) return obs;
-  return Math.min(obs, acc);
-}
+/** Commit kinds that make history rows. */
+const HISTORY_TYPES = new Set(["social_account", "follow_batch", "post"]);
 
 async function fetchAccountCommits(centrifugeId: string): Promise<StoredCommit[]> {
   const out: StoredCommit[] = [];
@@ -88,219 +82,219 @@ async function fetchAccountCommits(centrifugeId: string): Promise<StoredCommit[]
       "GET",
       `/v1/accounts/${encodeURIComponent(centrifugeId)}/commits`,
       {
-        query: cursor ? { limit: COMMITS_PAGE, cursor } : { limit: COMMITS_PAGE },
+        query: { limit: COMMITS_PAGE, includeAnalysis: false, ...(cursor ? { cursor } : {}) },
         schema: accountCommitsResponseSchema as unknown as z.ZodType<AccountCommitsResponse>,
       },
     );
-    for (const c of page.items) if (c.entityType === "social_account") out.push(c);
+    for (const c of page.items) if (HISTORY_TYPES.has(c.entityType)) out.push(c);
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
   return out;
 }
 
-/** The url PRM already stores a picture at, if it has those bytes. */
-async function storedUrlForSha(sha256: string): Promise<string | null> {
-  const [row] = await db
-    .select({ location: photos.location })
-    .from(photos)
-    .where(eq(photos.fileHash, sha256))
-    .limit(1);
-  return row?.location ?? null;
+/** Local ids for Centrifuge ids, in bulk; ids PRM doesn't hold stay out. */
+async function localIds(
+  tx: DbExec,
+  table: typeof socialAccounts | typeof socialAccountPosts,
+  cfIds: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = [...new Set(cfIds)];
+  for (let i = 0; i < unique.length; i += 500) {
+    const rows = await tx
+      .select({ id: table.id, cf: table.centrifugeId })
+      .from(table)
+      .where(inArray(table.centrifugeId, unique.slice(i, i + 500)));
+    for (const r of rows) if (r.cf) out.set(r.cf, r.id);
+  }
+  return out;
 }
 
-async function shaForStoredUrl(url: string): Promise<string | null> {
-  const [row] = await db
-    .select({ fileHash: photos.fileHash })
-    .from(photos)
-    .where(eq(photos.location, url))
-    .limit(1);
-  return row?.fileHash ?? null;
+const ENTITY_ORDER: Record<string, number> = { social_account: 0, follow_batch: 1, post: 2 };
+
+/** Commits grouped by batch, oldest batch first; the account commit leads its batch. */
+function groupBatches(commits: StoredCommit[]): StoredCommit[][] {
+  const sorted = [...commits].sort((a, b) => observedTime(a).getTime() - observedTime(b).getTime() || a.seq - b.seq);
+  const batches = new Map<string, StoredCommit[]>();
+  for (const c of sorted) {
+    const key = batchKey(c);
+    const list = batches.get(key);
+    if (list) list.push(c);
+    else batches.set(key, [c]);
+  }
+  return [...batches.values()].map((b) =>
+    b.sort((x, y) => ENTITY_ORDER[x.entityType] - ENTITY_ORDER[y.entityType] || x.seq - y.seq),
+  );
 }
 
-interface PendingRow {
-  detectedAt: Date;
-  fields: ProfileField[];
-  previous: Partial<Record<ProfileField, string | null>>;
-  followersAfter: number;
-  followingAfter: number;
-  commit: StoredCommit | null;
+const setsField = (c: StoredCommit, field: string) => c.ops.some((o) => o.op === "set" && o.field === field);
+const asCount = (v: unknown) => (typeof v === "number" ? v : 0);
+
+/** Moves a count by a follow batch's adds and removes. */
+const moved = (n: unknown, added: string[] | undefined, lost: string[] | undefined) =>
+  asCount(n) + (added?.length ?? 0) - (lost?.length ?? 0);
+
+/**
+ * Neighbour rows for a replayed follow batch, as applySnapshot writes them for a live one: each local
+ * account it added or removed gets a row under the batch's id. Counts are today's; the moves are the batch's.
+ */
+async function writeNeighbourRows(
+  tx: DbExec,
+  ownerId: string,
+  p: HistoryPatch,
+  local: Set<string>,
+): Promise<void> {
+  const move = new Map<string, { followers: number; following: number }>();
+  const bump = (ids: string[] | undefined, k: "followers" | "following", by: number) => {
+    for (const id of ids ?? []) {
+      if (!local.has(id)) continue;
+      const m = move.get(id) ?? { followers: 0, following: 0 };
+      m[k] += by;
+      move.set(id, m);
+    }
+  };
+  // Gaining a follower means that follower gained a following, and vice versa.
+  bump(p.delta.followersAdded, "following", 1);
+  bump(p.delta.followersLost, "following", -1);
+  bump(p.delta.followingAdded, "followers", 1);
+  bump(p.delta.followingLost, "followers", -1);
+  const ids = [...move.keys()];
+  for (let i = 0; i < ids.length; i += 500) {
+    const counts = await tx
+      .select({ id: socialAccounts.id, followers: socialAccounts.followersCount, following: socialAccounts.followingCount })
+      .from(socialAccounts)
+      .where(inArray(socialAccounts.id, ids.slice(i, i + 500)));
+    if (!counts.length) continue;
+    await tx.insert(socialAccountHistory).values(
+      counts.map((n) => {
+        const m = move.get(n.id)!;
+        return {
+          socialAccountId: n.id,
+          batchId: p.key,
+          entryKind: "neighbour",
+          origin: "remote",
+          changeSource: p.lead.source,
+          captureScope: "none",
+          observedViaAccountId: ownerId,
+          detectedAt: p.detectedAt,
+          followersAfter: n.followers,
+          followersAdded: Math.max(m.followers, 0),
+          followersLost: Math.max(-m.followers, 0),
+          followingAfter: n.following,
+          followingAdded: Math.max(m.following, 0),
+          followingLost: Math.max(-m.following, 0),
+        };
+      }),
+    );
+  }
 }
 
 /**
- * Rebuilds the profile history from before PRM's own record of the account starts (T0: the account's
- * creation or its oldest local history entry, whichever is earlier).
- *
- * DECISION: only commits seen before T0 are replayed, and each becomes a history row stamped at its
- * (clamped) observedAt. PRM's own rows from T0 on are left exactly as they are, so the backfill only ever
- * adds the older part of the timeline. A closing row just before T0 joins the two when Centrifuge's last
- * value differs from what PRM saw first. Old pictures are copied in the background and fill the row's
- * previousImageUrl when they land.
+ * Replays every commit Centrifuge holds for the account into history rows, one per batch: the same rows the
+ * live pull writes (history-rows.ts). Batches this PRM authored are already its own local rows, and batches
+ * that already have a pulled row are left alone, so a re-run writes only what is missing. Both still advance
+ * the replayed state, so later batches see the right previous values. Rows the first backfill invented (a
+ * closing row with no commit behind it) are deleted. Returns the rows written.
  */
-export async function backfillProfileHistory(centrifugeId: string, localId: string): Promise<number> {
-  const [already] = await db
-    .select({ id: socialAccountHistory.id })
-    .from(socialAccountHistory)
-    .where(and(eq(socialAccountHistory.socialAccountId, localId), eq(socialAccountHistory.changeSource, BACKFILL_SOURCE)))
-    .limit(1);
-  if (already) return 0;
-
-  const [account] = await db.select().from(socialAccounts).where(eq(socialAccounts.id, localId)).limit(1);
-  if (!account) return 0;
-
-  const localRows = await db
-    .select()
-    .from(socialAccountHistory)
-    .where(eq(socialAccountHistory.socialAccountId, localId))
-    .orderBy(asc(socialAccountHistory.detectedAt));
-
-  const createdMs = account.createdAt ? account.createdAt.getTime() : Date.now();
-  const t0 = Math.min(createdMs, localRows[0]?.detectedAt.getTime() ?? createdMs);
-
+export async function backfillHistory(centrifugeId: string, localId: string): Promise<number> {
+  const commits = await fetchAccountCommits(centrifugeId);
   const myUuid = getCentrifugeConfig().instanceUuid;
-  const knownHashes = new Set(localRows.map((r) => r.commitHash).filter((h): h is string => !!h));
-  const commits = (await fetchAccountCommits(centrifugeId))
-    .filter((c) => c.authorInstance !== myUuid && effectiveObservedMs(c) < t0)
-    .sort((a, b) => effectiveObservedMs(a) - effectiveObservedMs(b) || a.seq - b.seq);
-  if (commits.length === 0) return 0;
-
-  // Replay oldest first. The first value seen for a field is its baseline; each later difference is a change.
-  const state: Partial<Record<ProfileField, string | null>> = {};
-  let followers: number | null = null;
-  let following: number | null = null;
-  const pending: PendingRow[] = [];
-
-  for (const c of commits) {
-    const fields: ProfileField[] = [];
-    const previous: PendingRow["previous"] = {};
-    const note = (field: ProfileField, value: string | null) => {
-      if (!(field in state)) {
-        state[field] = value;
-        return;
-      }
-      if (state[field] === value) return;
-      if (!fields.includes(field)) {
-        fields.push(field);
-        previous[field] = state[field] ?? null;
-      }
-      state[field] = value;
-    };
-
-    for (const op of c.ops) {
-      if (op.op === "set") {
-        if ((TEXT_FIELDS as readonly string[]).includes(op.field)) {
-          const v = typeof op.to === "string" ? op.to : null;
-          // Same rule as the live apply: an empty username is never a real value.
-          if (op.field === "username" && !v) continue;
-          note(op.field as ProfileField, v);
-        } else if (op.field === "followers_count" && typeof op.to === "number") {
-          followers = op.to;
-        } else if (op.field === "following_count" && typeof op.to === "number") {
-          following = op.to;
-        }
-      } else if (op.op === "media" && op.field === "image") {
-        note("image", op.sha256);
-      }
-    }
-
-    if (fields.length > 0 && !knownHashes.has(c.hash)) {
-      pending.push({
-        detectedAt: new Date(effectiveObservedMs(c)),
-        fields,
-        previous,
-        followersAfter: followers ?? 0,
-        followingAfter: following ?? 0,
-        commit: c,
-      });
-    }
-  }
-
-  // What PRM itself saw at T0: the previous value of its oldest row that changed the field, else today's value.
-  const localAtT0 = async (field: ProfileField): Promise<string | null | undefined> => {
-    const first = localRows.find((r) => r.profileFieldsChanged.includes(field));
-    if (field === "image") {
-      if (!first) return account.imageSha256 ?? null;
-      // PRM keeps urls, not hashes; without the bytes on file the two can't be compared.
-      return first.previousImageUrl ? ((await shaForStoredUrl(first.previousImageUrl)) ?? undefined) : null;
-    }
-    if (first) return (first[PREVIOUS_COLUMN[field]] as string | null) ?? null;
-    return (account[field] as string | null | undefined) ?? null;
-  };
-
-  const closingFields: ProfileField[] = [];
-  const closingPrevious: PendingRow["previous"] = {};
-  for (const field of Object.keys(state) as ProfileField[]) {
-    const mine = await localAtT0(field);
-    if (mine === undefined) continue;
-    if ((state[field] ?? null) !== mine) {
-      closingFields.push(field);
-      closingPrevious[field] = state[field] ?? null;
-    }
-  }
-  if (closingFields.length > 0) {
-    pending.push({
-      detectedAt: new Date(t0 - 1),
-      fields: closingFields,
-      previous: closingPrevious,
-      followersAfter: localRows[0]?.followersAfter ?? account.followersCount ?? 0,
-      followingAfter: localRows[0]?.followingAfter ?? account.followingCount ?? 0,
-      commit: null,
-    });
-  }
-  if (pending.length === 0) return 0;
-
-  // Resolve picture urls up front; the ones PRM lacks are copied once the rows exist.
-  const urlBySha = new Map<string, string | null>();
-  for (const p of pending) {
-    const sha = p.previous.image;
-    if (sha && !urlBySha.has(sha)) urlBySha.set(sha, await storedUrlForSha(sha));
-  }
-
   const toCopy: Array<{ sha256: string; historyId: string }> = [];
-  await db.transaction(async (tx) => {
-    for (const p of pending) {
-      const values: typeof socialAccountHistory.$inferInsert = {
-        socialAccountId: localId,
-        batchId: crypto.randomUUID(),
-        entryKind: "direct",
-        changeSource: BACKFILL_SOURCE,
-        captureScope: "profile",
-        origin: "remote",
-        detectedAt: p.detectedAt,
-        followersAfter: p.followersAfter,
-        followingAfter: p.followingAfter,
-        profileFieldsChanged: p.fields,
-        commitHash: p.commit?.hash ?? null,
-        authorInstance: p.commit?.authorInstance ?? null,
-        authorNickname: p.commit?.authorNickname ?? null,
-      };
-      for (const f of TEXT_FIELDS) {
-        if (p.fields.includes(f)) (values as Record<string, unknown>)[PREVIOUS_COLUMN[f]] = p.previous[f] ?? null;
-      }
-      const sha = p.previous.image;
-      if (sha) values.previousImageUrl = urlBySha.get(sha) ?? null;
 
-      const [row] = await tx
-        .insert(socialAccountHistory)
-        .values(values)
-        .onConflictDoNothing()
-        .returning({ id: socialAccountHistory.id });
-      if (row && sha && !urlBySha.get(sha)) toCopy.push({ sha256: sha, historyId: row.id });
+  const written = await db.transaction(async (tx) => {
+    await tx
+      .delete(socialAccountHistory)
+      .where(
+        and(
+          eq(socialAccountHistory.socialAccountId, localId),
+          eq(socialAccountHistory.changeSource, "centrifuge-backfill"),
+          isNull(socialAccountHistory.commitHash),
+        ),
+      );
+
+    const presentRows = await tx
+      .select({ batchId: socialAccountHistory.batchId })
+      .from(socialAccountHistory)
+      .where(
+        and(
+          eq(socialAccountHistory.socialAccountId, localId),
+          eq(socialAccountHistory.origin, "remote"),
+          ne(socialAccountHistory.entryKind, "neighbour"),
+        ),
+      );
+    const present = new Set(presentRows.map((r) => r.batchId));
+
+    const followCfIds = commits.flatMap((c) =>
+      c.entityType === "follow_batch" ? c.ops.flatMap((o) => (o.op === "add" || o.op === "remove" ? o.ids : [])) : [],
+    );
+    const accountIds = await localIds(tx, socialAccounts, followCfIds);
+    const postCfIds = commits.filter((c) => c.entityType === "post").map((c) => c.entityId);
+    const postIds = await localIds(tx, socialAccountPosts, postCfIds);
+    const localAccounts = new Set(accountIds.values());
+
+    const known: Known = {};
+    let count = 0;
+    for (const batch of groupBatches(commits)) {
+      let patch: HistoryPatch | null = null;
+      const add = (p: HistoryPatch) => {
+        patch = patch ? combinePatch(patch, p) : p;
+      };
+      // The batch's account commit carries the counts after it; older batches only have the follow moves.
+      const countsSet = { followers: false, following: false };
+      for (const c of batch) {
+        if (c.entityType === "social_account") {
+          countsSet.followers ||= setsField(c, "followers_count");
+          countsSet.following ||= setsField(c, "following_count");
+          add(accountPatch(c, known));
+        } else if (c.entityType === "follow_batch") {
+          const delta: Required<Pick<SocialAccountHistoryDelta, "followersAdded" | "followersLost" | "followingAdded" | "followingLost">> = {
+            followersAdded: [],
+            followersLost: [],
+            followingAdded: [],
+            followingLost: [],
+          };
+          for (const op of c.ops) {
+            if ((op.op !== "add" && op.op !== "remove") || (op.field !== "followers" && op.field !== "following")) continue;
+            const k = `${op.field}${op.op === "add" ? "Added" : "Lost"}` as keyof typeof delta;
+            // An account PRM doesn't hold keeps its Centrifuge id, so the counts stay right.
+            delta[k].push(...op.ids.map((id) => accountIds.get(id) ?? id));
+          }
+          if (!countsSet.followers) known.followers_count = moved(known.followers_count, delta.followersAdded, delta.followersLost);
+          if (!countsSet.following) known.following_count = moved(known.following_count, delta.followingAdded, delta.followingLost);
+          add(followPatch(c, delta, { followers: asCount(known.followers_count), following: asCount(known.following_count) }));
+        } else {
+          const id = postIds.get(c.entityId) ?? c.entityId;
+          const deleted = c.ops.some((o) => o.op === "set" && o.field === "is_deleted" && o.to === true);
+          const posts = { added: c.parentHash === null ? [id] : [], deleted: deleted ? [id] : [] };
+          add(postPatch(c, posts, { followers: asCount(known.followers_count), following: asCount(known.following_count) }));
+        }
+      }
+      const p = patch as HistoryPatch | null;
+      if (!p || present.has(p.key) || batch.every((c) => c.authorInstance === myUuid)) continue;
+
+      const row = await mergeHistoryRow(tx, localId, p);
+      if (!row) continue;
+      present.add(p.key);
+      count++;
+      if (row.imageCopy) toCopy.push(row.imageCopy);
+      // A row folded from an older pull keeps the neighbour rows that pull wrote.
+      if (!row.folded && row.entryKind === "direct" && !row.isInitialCapture) {
+        await writeNeighbourRows(tx, localId, p, localAccounts);
+      }
     }
+    return count;
   });
 
   for (const { sha256, historyId } of toCopy) {
-    await queueMediaCopy({
-      sha256,
-      target: { kind: "account_image", accountId: localId, isCurrent: false, historyId },
-    });
+    await queueMediaCopy({ sha256, target: { kind: "account_image", accountId: localId, isCurrent: false, historyId } });
   }
-  return pending.length;
+  return written;
 }
 
-/** Everything Centrifuge holds for the account from before this PRM tracked it. */
+/** Everything Centrifuge holds for the account: posts, highlights and the whole history. */
 export async function backfillAccount(centrifugeId: string, localId: string): Promise<BackfillResult> {
   const { postPages, highlights } = await backfillPostsAndHighlights(centrifugeId, localId);
-  const historyRows = await backfillProfileHistory(centrifugeId, localId);
+  const historyRows = await backfillHistory(centrifugeId, localId);
   return { postPages, highlights, historyRows };
 }
 

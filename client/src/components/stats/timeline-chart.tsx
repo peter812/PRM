@@ -105,8 +105,8 @@ export function TimelineChart({ periods, series, label, zeroBased, testId = "tim
 
   const { xs, lines, yTicks, xTicks } = useMemo(() => {
     const all = series.flatMap((s) => s.values.filter((v): v is number => v !== null));
-    const rawMin = zeroBased ? 0 : Math.min(...all);
-    const rawMax = Math.max(zeroBased ? 1 : rawMin + 1, ...all);
+    const rawMin = zeroBased || all.length === 0 ? 0 : Math.min(...all);
+    const rawMax = Math.max(zeroBased || all.length === 0 ? 1 : rawMin + 1, ...all);
     const step = niceStep((rawMax - rawMin) / 4);
     const lo = Math.floor(rawMin / step) * step;
     const hi = Math.max(lo + step, Math.ceil(rawMax / step) * step);

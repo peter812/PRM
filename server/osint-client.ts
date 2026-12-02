@@ -1,40 +1,12 @@
 // PRM-osint client shared by the /api/osint proxy routes and the scan runner.
 // Settings live in the shared app_settings store under the keys below; every
 // request injects the API key server-side so the browser never sees it.
-import dns from "node:dns/promises";
-import net from "node:net";
 import { storage } from "./storage";
+import { assertSafeServiceUrl, isBlockedMetadataHost } from "./utils/ssrf";
 
 export const OSINT_ENABLED_KEY = "osint_enabled";
 export const OSINT_API_URL_KEY = "osint_api_url";
 export const OSINT_API_KEY_KEY = "osint_api_key";
-
-/** True when the hostname/IP points to a cloud instance-metadata endpoint or link-local metadata range. */
-export function isBlockedMetadataHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    host === "metadata.google.internal" ||
-    host === "metadata" ||
-    host === "fd00:ec2::254"
-  ) {
-    return true;
-  }
-  if (/^169\.254\./.test(host)) {
-    return true;
-  }
-  if (host.startsWith("::ffff:")) {
-    const mapped = host.slice(7);
-    if (/^169\.254\./.test(mapped)) return true;
-    const hexMatch = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      if (((hi >> 8) & 0xff) === 169 && (hi & 0xff) === 254) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
 
 /**
  * Normalize a user-entered address down to just `scheme://host(:port)` — no
@@ -130,20 +102,7 @@ export async function osintFetch(
     throw new Error("Invalid or blocked OSINT API URL.");
   }
 
-  const host = new URL(normalized).hostname.replace(/^\[|\]$/g, "");
-  if (!net.isIP(host)) {
-    let addresses: { address: string }[] = [];
-    try {
-      addresses = await dns.lookup(host, { all: true });
-    } catch {
-      // Let fetch() surface DNS/network errors normally.
-    }
-    for (const { address } of addresses) {
-      if (isBlockedMetadataHost(address)) {
-        throw new Error("Refusing to connect to a blocked metadata address.");
-      }
-    }
-  }
+  await assertSafeServiceUrl(normalized, "OSINT API URL");
 
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   // PRM-compute hosts OSINT endpoints at /api/osint/* (tools, scans, etc.)

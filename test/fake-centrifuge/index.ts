@@ -89,7 +89,9 @@ export interface FakeCentrifuge {
   uploadIntentRefHandler?: (req: UploadIntentRequest) => { status: "linked" } | { status: "upload"; refError: string } | null | undefined;
   /** Adds a commit as if `other` (or the server, for unmerge) had pushed it; also emits SSE `commits`. */
   injectRemote(draft: Omit<UnsignedCommit, "authorInstance">, as?: "other" | "server"): StoredCommit;
-  injectAlert(a: Omit<Alert, "id" | "signature" | "createdAt">): Alert;
+  injectAlert(a: Omit<Alert, "id" | "signature" | "createdAt">, opts?: { signature?: string }): Alert;
+  /** Abruptly drops all active SSE client connections mid-stream to test reconnects. */
+  dropSseClients(): void;
   analysis: Map<string, AnalysisCurrent>;
   claims: Map<string, ClaimInfo>;
   media: Map<string, Buffer>;
@@ -207,6 +209,10 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
   function broadcastSse(event: string, data: unknown): void {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of sseClients) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
       client.write(payload);
     }
   }
@@ -265,7 +271,7 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
 
   v1.post("/handshake", (req: RawBodyRequest, res) => {
     res.json({
-      instanceUuid: handshake.instanceUuid ?? req.callerUuid,
+      instanceUuid: handshake.instanceUuid ?? req.callerUuid!,
       nickname: handshake.nickname,
       shareMode: handshake.shareMode,
       pullMode: handshake.pullMode,
@@ -437,8 +443,8 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
     const found = Array.from(accounts.values())
       .map((s) => s.account)
       .find((a) => a.typeSlug === type && (pk !== undefined ? a.platformUserId === pk : a.username === username));
-    if (!found) return sendError(res, 404, "not_found", "Account not found");
-    res.json(found);
+    // Like Centrifuge: a search page, empty when nothing matches.
+    res.json({ items: found ? [toAccountSummary(found)] : [], nextCursor: null });
   });
 
   v1.get("/accounts/:id", (req, res) => {
@@ -672,19 +678,27 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
       broadcastSse(SSE_COMMITS, { seq: stored.seq });
       return stored;
     },
-    injectAlert(a) {
+    injectAlert(a, opts) {
       const id = randomUUID();
       const createdAt = new Date().toISOString();
       const unsigned = unsignedAlertFields({ ...a, id, createdAt });
-      const signature = sign(
-        null,
-        Buffer.from(canonicalize(unsigned), "utf8"),
-        toPrivateKeyObject(serverKey.privateKey),
-      ).toString("base64");
+      const signature =
+        opts?.signature ??
+        sign(
+          null,
+          Buffer.from(canonicalize(unsigned), "utf8"),
+          toPrivateKeyObject(serverKey.privateKey),
+        ).toString("base64");
       const alert: Alert = { ...unsigned, signature };
       alerts.push(alert);
       broadcastSse(SSE_ALERT, alert);
       return alert;
+    },
+    dropSseClients() {
+      for (const client of sseClients) {
+        client.destroy();
+      }
+      sseClients.clear();
     },
     close() {
       for (const client of sseClients) client.end();

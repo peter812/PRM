@@ -3,10 +3,10 @@
 import { and, eq, isNull, ne, or } from "drizzle-orm";
 import type { z } from "zod";
 import {
+  accountSearchResponseSchema,
   accountSnapshotSchema,
-  sharedAccountSummarySchema,
+  type AccountSearchResponse,
   type AccountSnapshot,
-  type SharedAccountSummary,
 } from "@centrifuge/protocol";
 import { socialAccounts, type SocialAccount } from "@shared/schema";
 import { db } from "../db";
@@ -44,20 +44,21 @@ export async function findOnCentrifuge(
   const username = pk ? undefined : row.username || undefined;
   if (!type || (!pk && !username)) return null;
 
-  let summary: SharedAccountSummary;
+  let summary: AccountSearchResponse["items"][number] | undefined;
   try {
-    summary = await cfRequest<SharedAccountSummary>("GET", "/v1/accounts/lookup", {
+    const res = await cfRequest<AccountSearchResponse>("GET", "/v1/accounts/lookup", {
       query: { type, pk, username },
-      schema: sharedAccountSummarySchema as unknown as z.ZodType<SharedAccountSummary>,
+      schema: accountSearchResponseSchema as unknown as z.ZodType<AccountSearchResponse>,
       timeoutMs: LOOKUP_TIMEOUT_MS,
     });
+    summary = res.items[0];
   } catch (err) {
     if (!(err instanceof CentrifugeHttpError && err.status === 404)) {
       linkLog(`lookup for new account ${row.id} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return null;
   }
-  if (summary.id === row.id) return null;
+  if (!summary || summary.id === row.id) return null;
 
   let headHash: string | null = null;
   try {

@@ -8,11 +8,12 @@ import {
 } from "@centrifuge/protocol";
 import { centrifugeBlocklist, socialAccounts } from "@shared/schema";
 import { db } from "../db";
+import { log } from "../vite";
 import { applySnapshot } from "./apply-snapshot";
 import { backfillAccount } from "./backfill";
 import { isBlocked } from "./blocklist";
 import { centrifugeEnabled } from "./config";
-import { cfAccountId } from "./ids";
+import { cfAccountIds } from "./ids";
 import { shareModeAllows } from "./share";
 import { STATE_KEYS, getState } from "./state";
 import { cfRequest } from "./transport";
@@ -27,7 +28,8 @@ export async function subscribeAccounts(localIds: string[]): Promise<void> {
   const pullMode = await getState(STATE_KEYS.pullMode);
 
   if (pullMode !== "all") {
-    const cfIds = await Promise.all(uniqueIds.map((id) => cfAccountId(id)));
+    const cfIdMap = await cfAccountIds(uniqueIds);
+    const cfIds = uniqueIds.map((id) => cfIdMap.get(id) ?? id);
     for (let i = 0; i < cfIds.length; i += SUB_BATCH) {
       const batch = cfIds.slice(i, i + SUB_BATCH);
       const res = await cfRequest<SubscribeResponse>("POST", "/v1/subscriptions", {
@@ -65,8 +67,8 @@ export async function unsubscribeCentrifugeIds(cfIds: string[]): Promise<void> {
 export async function unsubscribeAccounts(localIds: string[]): Promise<void> {
   if (!centrifugeEnabled() || localIds.length === 0) return;
   const uniqueIds = [...new Set(localIds)];
-  const cfIds = await Promise.all(uniqueIds.map((id) => cfAccountId(id)));
-  await unsubscribeCentrifugeIds(cfIds);
+  const cfIdMap = await cfAccountIds(uniqueIds);
+  await unsubscribeCentrifugeIds(uniqueIds.map((id) => cfIdMap.get(id) ?? id));
 
   for (let i = 0; i < uniqueIds.length; i += SUB_BATCH) {
     const batch = uniqueIds.slice(i, i + SUB_BATCH);
@@ -74,6 +76,14 @@ export async function unsubscribeAccounts(localIds: string[]): Promise<void> {
       .update(socialAccounts)
       .set({ centrifugeSubscribed: false })
       .where(inArray(socialAccounts.id, batch));
+  }
+}
+
+/** trackLocally refused: the account is banned on this instance (the blocklist says so). */
+export class TrackBannedError extends Error {
+  constructor(public readonly centrifugeId: string) {
+    super(`Centrifuge account ${centrifugeId} is banned and cannot be tracked`);
+    this.name = "TrackBannedError";
   }
 }
 
@@ -85,6 +95,7 @@ export async function trackLocally(centrifugeId: string): Promise<string> {
   if (!centrifugeEnabled()) return "";
 
   const blocked = await isBlocked(centrifugeId);
+  if (blocked === "banned") throw new TrackBannedError(centrifugeId);
   if (blocked === "deleted") {
     await db
       .delete(centrifugeBlocklist)
@@ -117,7 +128,12 @@ export async function trackLocally(centrifugeId: string): Promise<string> {
     .where(eq(socialAccounts.id, localId));
 
   // Everything Centrifuge already holds: posts and stories, highlights, and the older profile history.
-  await backfillAccount(centrifugeId, localId);
+  // The account is already tracked at this point: a backfill failure is logged, not thrown.
+  try {
+    await backfillAccount(centrifugeId, localId);
+  } catch (err) {
+    log(`[Centrifuge] backfill after track of ${centrifugeId} failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   return localId;
 }

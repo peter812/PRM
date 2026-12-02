@@ -41,6 +41,46 @@ function isSafeFilename(name: string): boolean {
   return name.endsWith(".xml");
 }
 
+async function validateUploadedXml(targetPath: string): Promise<string | null> {
+  const stream = fs.createReadStream(targetPath, { encoding: "utf8", highWaterMark: 64 * 1024 });
+  let headerBuffer = "";
+  let headerChecked = false;
+  let overlap = "";
+  const OVERLAP_LEN = 16;
+
+  try {
+    for await (const chunk of stream) {
+      if (!headerChecked) {
+        headerBuffer = (headerBuffer + chunk).trimStart();
+        if (headerBuffer.length >= 7) {
+          headerChecked = true;
+          if (!headerBuffer.startsWith("<?xml") && !headerBuffer.startsWith("<export")) {
+            return "Invalid XML backup file: must start with <?xml or <export>";
+          }
+          headerBuffer = "";
+        }
+      }
+
+      const window = overlap + chunk;
+      if (/<!(?:DOCTYPE|ENTITY)\b/i.test(window)) {
+        return "Invalid XML backup file: DOCTYPE and ENTITY declarations are not allowed";
+      }
+      overlap = window.slice(-OVERLAP_LEN);
+    }
+
+    if (!headerChecked) {
+      const trimmed = headerBuffer.trimStart();
+      if (!trimmed.startsWith("<?xml") && !trimmed.startsWith("<export")) {
+        return "Invalid XML backup file: must start with <?xml or <export>";
+      }
+    }
+
+    return null;
+  } finally {
+    stream.destroy();
+  }
+}
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
@@ -209,24 +249,10 @@ export function registerRoutes(app: Express) {
       const targetName = req.file.filename;
       const targetPath = req.file.path;
 
-      const handle = await fs.promises.open(targetPath, "r");
-      let header = "";
-      try {
-        const buf = Buffer.alloc(4096);
-        const { bytesRead } = await handle.read(buf, 0, 4096, 0);
-        header = buf.subarray(0, bytesRead).toString("utf-8").trimStart();
-      } finally {
-        await handle.close();
-      }
-
-      if (!header.startsWith("<?xml") && !header.startsWith("<export")) {
+      const validationError = await validateUploadedXml(targetPath);
+      if (validationError) {
         await fs.promises.unlink(targetPath).catch(() => {});
-        return res.status(400).json({ error: "Invalid XML backup file: must start with <?xml or <export>" });
-      }
-
-      if (/<!(?:DOCTYPE|ENTITY)\b/i.test(header)) {
-        await fs.promises.unlink(targetPath).catch(() => {});
-        return res.status(400).json({ error: "Invalid XML backup file: DOCTYPE and ENTITY declarations are not allowed" });
+        return res.status(400).json({ error: validationError });
       }
 
       const stat = await fs.promises.stat(targetPath);

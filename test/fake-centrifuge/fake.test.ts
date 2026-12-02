@@ -6,6 +6,8 @@ import { cfOpenEventStream, cfRequest } from "../../server/centrifuge/transport"
 import type { FakeCentrifuge } from "./index";
 import { configureFor, startFakeAndConfigure } from "../helpers/fake";
 
+// Cast avoids "Type instantiation is excessively deep" when inferring T from the protocol schema.
+const pushSchema = pushResponseSchema as unknown as z.ZodType<{ results: Array<{ status: string; code?: string }> }>;
 const ACCOUNT_ID = "00000000-0000-4000-8000-0000000000a1";
 
 function draft() {
@@ -35,14 +37,14 @@ describe("fake centrifuge", () => {
     configureFor(fake);
     const wrong = generateKeypair();
     const commit = signCommit({ ...draft(), authorInstance: fake.instance.uuid }, wrong.privateKey);
-    const res = await cfRequest("POST", "/v1/commits", { body: { commits: [commit] }, schema: pushResponseSchema });
+    const res = await cfRequest("POST", "/v1/commits", { body: { commits: [commit] }, schema: pushSchema });
     expect(res.results[0]).toMatchObject({ status: "rejected", code: "invalid_signature" });
   });
 
   it("pull excludes own commits", async () => {
     configureFor(fake);
     const own = signCommit({ ...draft(), authorInstance: fake.instance.uuid }, fake.instance.privateKey);
-    const pushed = await cfRequest("POST", "/v1/commits", { body: { commits: [own] }, schema: pushResponseSchema });
+    const pushed = await cfRequest("POST", "/v1/commits", { body: { commits: [own] }, schema: pushSchema });
     expect(pushed.results[0].status).toBe("accepted");
 
     const remote = fake.injectRemote({ ...draft(), ops: [{ op: "set", field: "bio", from: "hi", to: "remote" }] });

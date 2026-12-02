@@ -1,19 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { centrifugeOutbox } from "@shared/schema";
 import { db } from "../../server/db";
 import { enqueueCommit } from "../../server/centrifuge/outbox";
 import { resetDb } from "../helpers/db";
+import { isolateEnv } from "../helpers/fake";
 
 describe("outbox", () => {
-  const savedEnabled = process.env.CENTRIFUGE_ENABLED;
+  isolateEnv();
 
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";
-  });
-
-  afterEach(() => {
-    process.env.CENTRIFUGE_ENABLED = savedEnabled;
   });
 
   it("enqueueCommit inside a rolled-back transaction leaves no row", async () => {

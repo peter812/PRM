@@ -28,6 +28,12 @@ if (!process.env.CENTRIFUGE_ENABLED) {
   process.env.CENTRIFUGE_ENABLED = "true";
 }
 
+// Tests point Centrifuge at loopback fakes; opt in explicitly so the SSRF guard
+// does not depend on VITEST/NODE_ENV detection (also inherited by spawned CLIs).
+if (!process.env.CENTRIFUGE_ALLOW_PRIVATE_URL) {
+  process.env.CENTRIFUGE_ALLOW_PRIVATE_URL = "true";
+}
+
 if (!process.env.CENTRIFUGE_URL) {
   process.env.CENTRIFUGE_URL = "http://127.0.0.1:0";
 }

@@ -1,27 +1,16 @@
-import { and, desc, eq, isNull, or } from "drizzle-orm";
-import type { z } from "zod";
-import { accountSnapshotSchema, type AccountSnapshot, type StoredCommit } from "@centrifuge/protocol";
-import {
-  socialAccountHistory,
-  socialAccounts,
-  socialFollows,
-  type SentNote,
-  type SocialAccount,
-  type SocialAccountHistory,
-} from "@shared/schema";
-import {
-  applySnapshot as applyFollowSnapshot,
-  recordAccountProfileChanges,
-  type ChangeSource,
-} from "../social-account-history";
+import { eq } from "drizzle-orm";
+import type { AccountSnapshot, StoredCommit } from "@centrifuge/protocol";
+import { socialAccounts, socialFollows, type SentNote, type SocialAccount, type SocialAccountHistory } from "@shared/schema";
+import { recordProfileChangeEvents } from "../events";
+import { applySnapshot as applyFollowSnapshot, type ChangeSource } from "../social-account-history";
 import { applySnapshot } from "./apply-snapshot";
 import type { DbExec } from "./db-exec";
 import { ACCOUNT_FIELDS, slugToTypeId } from "./fields-map";
+import { accountPatch, followPatch, knownFromAccount, mergeHistoryRow, type MergedRow } from "./history-rows";
 import { createLocalAccount, matchAccount, resolveReference, type MatchHint } from "./match";
 import { queueMediaCopy } from "./media-jobs";
-import { cfRequest } from "./transport";
 
-function extractHintFromOps(c: StoredCommit): MatchHint {
+export function extractHintFromOps(c: StoredCommit): MatchHint {
   const hint: MatchHint = {};
   for (const op of c.ops) {
     if (op.op !== "set") continue;
@@ -72,6 +61,7 @@ function toChangeSource(source: string): ChangeSource {
 export async function applySocialAccountCommit(
   tx: DbExec,
   c: StoredCommit,
+  prefetchedSnapshot?: AccountSnapshot | null,
 ): Promise<void> {
   const hint = extractHintFromOps(c);
   let localId = await matchAccount(tx, c.entityId, hint);
@@ -95,13 +85,11 @@ export async function applySocialAccountCommit(
         isSimple: initialIsStub && initialIsStub.op === "set" && typeof initialIsStub.to === "boolean" ? initialIsStub.to : false,
       });
     } else {
-      // Missed the create commit: fetch snapshot from Centrifuge and apply it.
-      const snap = await cfRequest<AccountSnapshot>(
-        "GET",
-        `/v1/accounts/${encodeURIComponent(c.entityId)}`,
-        { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
-      );
-      await applySnapshot(tx, snap);
+      // Missed the create commit: the pull worker fetched the snapshot before opening `tx` (no HTTP inside a transaction).
+      if (!prefetchedSnapshot) {
+        throw new Error(`no prefetched snapshot for unmatched account ${c.entityId}`);
+      }
+      await applySnapshot(tx, prefetchedSnapshot);
       return;
     }
   }
@@ -171,45 +159,14 @@ export async function applySocialAccountCommit(
   }
   updates.cfFieldObservedAt = observedMap;
 
-  const profileChanges: {
-    username?: string;
-    nickname?: string | null;
-    bio?: string | null;
-    location?: string | null;
-  } = {};
-  if (updates.username !== undefined) profileChanges.username = updates.username;
-  if (updates.nickname !== undefined) profileChanges.nickname = updates.nickname;
-  if (updates.bio !== undefined) profileChanges.bio = updates.bio;
-  if (updates.location !== undefined) profileChanges.location = updates.location;
-
-  await recordAccountProfileChanges(localId, profileChanges, existing, toChangeSource(c.source), {
-    origin: "remote",
-    tx,
-  });
-
-  // Stamp commit metadata on the history row just written by recordAccountProfileChanges.
-  const [latestHist] = await tx
-    .select({ id: socialAccountHistory.id })
-    .from(socialAccountHistory)
-    .where(
-      and(
-        eq(socialAccountHistory.socialAccountId, localId),
-        eq(socialAccountHistory.origin, "remote"),
-        isNull(socialAccountHistory.commitHash),
-      ),
-    )
-    .orderBy(desc(socialAccountHistory.detectedAt))
-    .limit(1);
-
-  if (latestHist) {
-    await tx
-      .update(socialAccountHistory)
-      .set({
-        commitHash: c.hash,
-        authorInstance: c.authorInstance,
-        authorNickname: c.authorNickname,
-      })
-      .where(eq(socialAccountHistory.id, latestHist.id));
+  const row = await mergeHistoryRow(tx, localId, accountPatch(c, knownFromAccount(existing)));
+  await queueImageCopy(localId, row);
+  // A first capture is first sight of the profile, not a change to it.
+  if (row?.entryKind === "direct" && !row.isInitialCapture && row.newFields.includes("bio") && updates.bio !== undefined) {
+    await recordProfileChangeEvents(tx, localId, {
+      historyId: row.id,
+      bio: { previous: existing.bio ?? null, next: updates.bio ?? null },
+    });
   }
 
   await tx.update(socialAccounts).set(updates).where(eq(socialAccounts.id, localId));
@@ -297,15 +254,20 @@ export async function applyFollowBatchCommit(
     tx,
   });
 
+  // A banned import writes nothing, and so has no row to fold into the batch's.
   if (entry.id) {
-    await tx
-      .update(socialAccountHistory)
-      .set({
-        commitHash: c.hash,
-        authorInstance: c.authorInstance,
-        authorNickname: c.authorNickname,
-      })
-      .where(eq(socialAccountHistory.id, entry.id));
+    const delta = entry.delta as Parameters<typeof followPatch>[1];
+    const patch = followPatch(c, delta, { followers: entry.followersAfter, following: entry.followingAfter });
+    await mergeHistoryRow(tx, ownerId, patch, { adoptRowId: entry.id });
   }
   return { socialAccountId: ownerId, entry };
+}
+
+/** Copies an old picture PRM lacks; the media worker fills the row's previousImageUrl once it lands. */
+export async function queueImageCopy(accountId: string, row: MergedRow | null): Promise<void> {
+  if (!row?.imageCopy) return;
+  await queueMediaCopy({
+    sha256: row.imageCopy.sha256,
+    target: { kind: "account_image", accountId, isCurrent: false, historyId: row.imageCopy.historyId },
+  });
 }

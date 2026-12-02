@@ -1,18 +1,27 @@
 import type { z } from "zod";
-import { pullResponseSchema, type PullResponse, type StoredCommit } from "@centrifuge/protocol";
+import {
+  accountSnapshotSchema,
+  mergeResponseSchema,
+  pullResponseSchema,
+  type AccountSnapshot,
+  type MergeResponse,
+  type PullResponse,
+  type StoredCommit,
+} from "@centrifuge/protocol";
 import { db } from "../db";
 import { log } from "../vite";
 import { pollAlerts } from "./alerts";
 import { applyAnalysisCommit } from "./analysis/apply";
 import { applySnapshotRules } from "../social-account-history";
-import { applyFollowBatchCommit, applySocialAccountCommit } from "./apply-account";
+import { applyFollowBatchCommit, applySocialAccountCommit, extractHintFromOps } from "./apply-account";
 import { isBlocked, isIdentityBlocked } from "./blocklist";
 import { noteSyncFailure, noteSyncSuccess } from "./cf-events";
 import { centrifugeEnabled, getCentrifugeConfig } from "./config";
 import type { DbExec } from "./db-exec";
 import { slugToTypeId } from "./fields-map";
+import { onInstanceEvent, refreshInstanceNicknames, rememberNicknames } from "./instances";
 import { matchAccount } from "./match";
-import { applyRemoteMerge, applyRemoteUnmerge } from "./merge-commits";
+import { applyRemoteMerge, applyRemoteUnmerge, type PrefetchedUnmergeData } from "./merge-commits";
 import { commitAccountId, getPullPolicy, pullPolicyAllows } from "./policies";
 import { applyHighlightCommit, applyPostCommit } from "./posts-apply";
 import { startSseClient } from "./sse-client";
@@ -53,7 +62,7 @@ function isTransient(err: unknown): boolean {
 let generation = 0;
 
 /** Stops the timers and the event stream (settings page save, remove, or turn off). */
-export function stopPullWorker(): void {
+export function stopPullWorker(): Promise<void> {
   generation += 1;
   if (pullTimer) clearTimeout(pullTimer);
   if (alertsTimer) clearInterval(alertsTimer);
@@ -63,9 +72,11 @@ export function stopPullWorker(): void {
   alertsTimer = null;
   sweepTimer = null;
   sseHandle = null;
+  const inFlight = running;
   running = null;
   runAgain = false;
   backoffMs = 0;
+  return inFlight ? inFlight.then(() => undefined, () => undefined) : Promise.resolve();
 }
 
 export const resetPullWorkerForTests = stopPullWorker;
@@ -80,7 +91,11 @@ export function startPullWorker(): void {
     () => {
       void pollAlerts().catch((err) => pullLog(`alert poll failed: ${errMessage(err)}`));
     },
+    (data) => {
+      void onInstanceEvent(data).catch((err) => pullLog(`instance event failed: ${errMessage(err)}`));
+    },
   );
+  void refreshInstanceNicknames().catch((err) => pullLog(`nickname refresh failed: ${errMessage(err)}`));
 
   const gen = generation;
   const schedulePull = () => {
@@ -145,11 +160,81 @@ async function isCommitBlocked(c: StoredCommit): Promise<boolean> {
   return false;
 }
 
+type PrefetchedCommitData = {
+  accountSnapshot?: AccountSnapshot | null;
+  mergeIntoSnapshot?: AccountSnapshot | null;
+  unmerge?: PrefetchedUnmergeData;
+};
+
+async function prefetchCommitData(c: StoredCommit): Promise<PrefetchedCommitData> {
+  if (c.entityType === "social_account" && c.parentHash !== null) {
+    const localId = await matchAccount(db, c.entityId, extractHintFromOps(c));
+    if (!localId) {
+      const snap = await cfRequest<AccountSnapshot>(
+        "GET",
+        `/v1/accounts/${encodeURIComponent(c.entityId)}`,
+        { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
+      );
+      return { accountSnapshot: snap };
+    }
+  } else if (c.entityType === "merge") {
+    const mergeOp = c.ops.find((o) => o.op === "merge");
+    if (mergeOp && mergeOp.op === "merge") {
+      const localA = await matchAccount(db, mergeOp.from);
+      const localB = await matchAccount(db, mergeOp.into);
+      if (localA && !localB) {
+        const snap = await cfRequest<AccountSnapshot>(
+          "GET",
+          `/v1/accounts/${encodeURIComponent(mergeOp.into)}`,
+          { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
+        );
+        return { mergeIntoSnapshot: snap };
+      }
+    }
+  } else if (c.entityType === "unmerge") {
+    const unmergeOp = c.ops.find((o) => o.op === "unmerge");
+    if (unmergeOp && unmergeOp.op === "unmerge") {
+      const mergeRes = await cfRequest<MergeResponse>(
+        "GET",
+        `/v1/merges/${encodeURIComponent(unmergeOp.mergeHash)}`,
+        { schema: mergeResponseSchema as unknown as z.ZodType<MergeResponse> },
+      );
+      let snapA: AccountSnapshot | null = null;
+      let snapB: AccountSnapshot | null = null;
+      try {
+        snapA = await cfRequest<AccountSnapshot>(
+          "GET",
+          `/v1/accounts/${encodeURIComponent(mergeRes.merge.fromId)}`,
+          { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
+        );
+      } catch {
+        // Account snapshot may not exist in minimal test setups
+      }
+      try {
+        snapB = await cfRequest<AccountSnapshot>(
+          "GET",
+          `/v1/accounts/${encodeURIComponent(mergeRes.merge.intoId)}`,
+          { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
+        );
+      } catch {
+        // Account snapshot may not exist in minimal test setups
+      }
+      return { unmerge: { mergeRes, snapA, snapB } };
+    }
+  }
+  return {};
+}
+
 /** Returns a follow batch's applied entry, for applySnapshotRules once `tx` commits. */
-async function dispatchCommit(tx: DbExec, c: StoredCommit, createdStubs: string[]) {
+async function dispatchCommit(
+  tx: DbExec,
+  c: StoredCommit,
+  createdStubs: string[],
+  prefetched: PrefetchedCommitData,
+) {
   switch (c.entityType) {
     case "social_account":
-      await applySocialAccountCommit(tx, c);
+      await applySocialAccountCommit(tx, c, prefetched.accountSnapshot);
       break;
     case "follow_batch":
       return applyFollowBatchCommit(tx, c, createdStubs);
@@ -171,15 +256,16 @@ async function dispatchCommit(tx: DbExec, c: StoredCommit, createdStubs: string[
       await applyAnalysisCommit(tx, c);
       break;
     case "merge":
-      await applyRemoteMerge(tx, c);
+      await applyRemoteMerge(tx, c, prefetched.mergeIntoSnapshot);
       break;
     case "unmerge":
-      await applyRemoteUnmerge(tx, c, createdStubs);
+      if (!prefetched.unmerge) throw new Error(`no prefetched merge manifest for unmerge ${c.hash}`);
+      await applyRemoteUnmerge(tx, c, createdStubs, prefetched.unmerge);
       break;
   }
 }
 
-async function runCycle(): Promise<number> {
+async function runCycle(gen: number): Promise<number> {
   if (!centrifugeEnabled()) return 0;
 
   // Pull policy "none": don't pull. DECISION: the cursor stays put, so switching back later catches up on
@@ -190,7 +276,8 @@ async function runCycle(): Promise<number> {
   const myUuid = getCentrifugeConfig().instanceUuid;
   let totalApplied = 0;
 
-  for (;;) {
+  // A restart bumps `generation`: stop between commits so restartCentrifuge() isn't kept waiting on a long catch-up.
+  while (gen === generation) {
     const after = await getNumberState(STATE_KEYS.lastPulledSeq, 0);
     let page: PullResponse;
     try {
@@ -209,9 +296,17 @@ async function runCycle(): Promise<number> {
       return totalApplied;
     }
 
+    // Centrifuge resolves authorNickname live, so any new commit also carries a rename.
+    await rememberNicknames(page.commits.map((c) => ({ uuid: c.authorInstance, nickname: c.authorNickname })));
+
     const createdStubs: string[] = [];
 
+    let stoppedEarly = false;
     for (const c of page.commits) {
+      if (gen !== generation) {
+        stoppedEarly = true;
+        break;
+      }
       if (c.authorInstance === myUuid) {
         await setState(STATE_KEYS.lastPulledSeq, String(c.seq));
         continue;
@@ -233,15 +328,20 @@ async function runCycle(): Promise<number> {
       try {
         let applied = false;
         let follows = null as Awaited<ReturnType<typeof dispatchCommit>>;
+        // Snapshots and merge manifests are fetched before the transaction opens: no HTTP while holding a connection.
+        const allowed = await pullPolicyAllows(db, c, pullPolicy);
+        const prefetched = allowed ? await prefetchCommitData(c) : {};
         await db.transaction(async (tx) => {
-          if (await pullPolicyAllows(tx, c, pullPolicy)) {
-            follows = (await dispatchCommit(tx, c, createdStubs)) ?? null;
+          if (allowed) {
+            follows = (await dispatchCommit(tx, c, createdStubs, prefetched)) ?? null;
             applied = true;
           }
           await setState(STATE_KEYS.lastPulledSeq, String(c.seq), tx);
         });
         if (applied) totalApplied += 1;
-        // Pulled edges get the same "me" rule a local import does, now that they are committed.
+        // Pulled edges get the same "me" rule a local import does, now that they are committed. It uses the
+        // global db (not `tx`), so it can't join the transaction; a crash before it is healed by the full,
+        // idempotent applyMeRule() db-init runs on every boot.
         if (follows) {
           const { socialAccountId, entry } = follows;
           await applySnapshotRules({ socialAccountId }, entry).catch((err) =>
@@ -256,7 +356,8 @@ async function runCycle(): Promise<number> {
       }
     }
 
-    await setState(STATE_KEYS.lastPulledSeq, String(page.nextAfter));
+    // Stopped mid-page: the cursor already sits on the last handled commit, so the next run resumes there.
+    if (!stoppedEarly) await setState(STATE_KEYS.lastPulledSeq, String(page.nextAfter));
 
     if (createdStubs.length > 0) {
       try {
@@ -266,7 +367,7 @@ async function runCycle(): Promise<number> {
       }
     }
 
-    if (!page.hasMore) break;
+    if (stoppedEarly || !page.hasMore) break;
   }
 
   backoffMs = 0;
@@ -281,15 +382,18 @@ export async function pullNow(): Promise<{ applied: number }> {
     return running;
   }
 
+  const gen = generation;
   running = (async () => {
     let applied = 0;
     try {
       do {
         runAgain = false;
-        applied += await runCycle();
-      } while (runAgain);
+        applied += await runCycle(gen);
+      } while (runAgain && gen === generation);
     } finally {
-      running = null;
+      if (gen === generation) {
+        running = null;
+      }
     }
     return { applied };
   })();

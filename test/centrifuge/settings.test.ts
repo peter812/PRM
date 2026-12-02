@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { formatConnectionString } from "@centrifuge/protocol";
 import { generateKeypair } from "@centrifuge/protocol/node";
 import {
@@ -21,21 +21,17 @@ import {
 } from "../../server/centrifuge/settings";
 import { STATE_KEYS, getState, setState } from "../../server/centrifuge/state";
 import { resetDb } from "../helpers/db";
+import { isolateEnv } from "../helpers/fake";
 
 const UUID_A = "11111111-1111-4111-8111-111111111111";
 const UUID_B = "22222222-2222-4222-8222-222222222222";
 
 describe("Centrifuge endpoint saved on the settings page", () => {
-  const savedEnv = { ...process.env };
+  isolateEnv();
 
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "false";
-    resetCentrifugeConfigForTests();
-  });
-
-  afterEach(() => {
-    process.env = { ...savedEnv };
     resetCentrifugeConfigForTests();
   });
 

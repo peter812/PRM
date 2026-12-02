@@ -54,6 +54,7 @@ export interface MovedRecords {
   }>;
   tagPostIds: string[];
   photoIds: string[];
+  photoPrmLocations?: Array<{ id: string; prmLocation: string }>;
   peopleIds: string[];
   local: {
     ownerUuid: string | null;
@@ -267,6 +268,7 @@ export async function mergeSocialAccounts(
     const replacedPostId = new Map(dupPosts.map((r) => [r.p_id, r.q_id]));
 
     const deletedPosts: MovedRecords["deletedPosts"] = [];
+    let postPhotoRows: Array<{ id: string; orig_prm_location: string }> = [];
     if (dupPosts.length > 0) {
       if (cfActive) {
         const pIds = dupPosts.map((r) => r.p_id);
@@ -311,7 +313,7 @@ export async function mergeSocialAccounts(
         WHERE c.post_id = m.p_id
       `);
 
-      await tx.execute(sql`
+      const postPhotoRes = await tx.execute<{ id: string; orig_prm_location: string }>(sql`
         UPDATE photos p_ph SET prm_location = 'post:' || m.q_id
         FROM (VALUES ${dupValues}) AS m(p_id, q_id)
         WHERE p_ph.prm_location = 'post:' || m.p_id
@@ -319,7 +321,9 @@ export async function mergeSocialAccounts(
             SELECT 1 FROM photos q_ph
             WHERE q_ph.prm_location = 'post:' || m.q_id AND q_ph.location = p_ph.location AND q_ph.is_sub_image = p_ph.is_sub_image
           )
+        RETURNING p_ph.id, ('post:' || m.p_id) AS orig_prm_location
       `);
+      postPhotoRows = postPhotoRes.rows;
 
       await tx.execute(sql`
         DELETE FROM social_account_posts WHERE id IN (${dupPIds})
@@ -465,6 +469,11 @@ export async function mergeSocialAccounts(
         deletedPosts,
         tagPostIds: tagRowsRes.rows.map((r) => r.post_id),
         photoIds: [...photoRes1.rows, ...photoRes2.rows].map((r) => r.id),
+        photoPrmLocations: [
+          ...postPhotoRows.map((r) => ({ id: r.id, prmLocation: r.orig_prm_location })),
+          ...photoRes1.rows.map((r) => ({ id: r.id, prmLocation: `profile_image:${duplicateId}` })),
+          ...photoRes2.rows.map((r) => ({ id: r.id, prmLocation: `social_profile_image:${duplicateId}` })),
+        ],
         peopleIds: peopleRes.rows.map((r) => r.id),
         local: {
           ownerUuid: duplicate.ownerUuid,
@@ -564,56 +573,90 @@ export async function unmergeSocialAccounts(
       })
       .where(eq(socialAccounts.id, dupId));
 
+    const UNMERGE_CHUNK_SIZE = 5000;
+    const chunkArray = <T>(items: readonly T[], size = UNMERGE_CHUNK_SIZE): T[][] => {
+      const chunks: T[][] = [];
+      for (let i = 0; i < items.length; i += size) {
+        chunks.push(items.slice(i, i + size));
+      }
+      return chunks;
+    };
+
     if (moved.historyIds?.length) {
-      await tx
-        .update(socialAccountHistory)
-        .set({ socialAccountId: dupId })
-        .where(inArray(socialAccountHistory.id, moved.historyIds));
+      for (const chunk of chunkArray(moved.historyIds)) {
+        await tx
+          .update(socialAccountHistory)
+          .set({ socialAccountId: dupId })
+          .where(inArray(socialAccountHistory.id, chunk));
+      }
     }
     if (moved.observedViaHistoryIds?.length) {
-      await tx
-        .update(socialAccountHistory)
-        .set({ observedViaAccountId: dupId })
-        .where(inArray(socialAccountHistory.id, moved.observedViaHistoryIds));
+      for (const chunk of chunkArray(moved.observedViaHistoryIds)) {
+        await tx
+          .update(socialAccountHistory)
+          .set({ observedViaAccountId: dupId })
+          .where(inArray(socialAccountHistory.id, chunk));
+      }
     }
     if (moved.networkChangeIds?.length) {
-      const ids = sql.join(moved.networkChangeIds.map((id) => sql`${id}`), sql`, `);
-      await tx.execute(sql`UPDATE social_network_changes SET social_account_id = ${dupId} WHERE id IN (${ids})`);
+      for (const chunk of chunkArray(moved.networkChangeIds)) {
+        const ids = sql.join(chunk.map((id) => sql`${id}`), sql`, `);
+        await tx.execute(sql`UPDATE social_network_changes SET social_account_id = ${dupId} WHERE id IN (${ids})`);
+      }
     }
     if (moved.targetNetworkChangeIds?.length) {
-      const ids = sql.join(moved.targetNetworkChangeIds.map((id) => sql`${id}`), sql`, `);
-      await tx.execute(sql`UPDATE social_network_changes SET target_account_id = ${dupId} WHERE id IN (${ids})`);
+      for (const chunk of chunkArray(moved.targetNetworkChangeIds)) {
+        const ids = sql.join(chunk.map((id) => sql`${id}`), sql`, `);
+        await tx.execute(sql`UPDATE social_network_changes SET target_account_id = ${dupId} WHERE id IN (${ids})`);
+      }
     }
     if (moved.postIds?.length) {
-      await tx
-        .update(socialAccountPosts)
-        .set({ socialAccountId: dupId })
-        .where(inArray(socialAccountPosts.id, moved.postIds));
+      for (const chunk of chunkArray(moved.postIds)) {
+        await tx
+          .update(socialAccountPosts)
+          .set({ socialAccountId: dupId })
+          .where(inArray(socialAccountPosts.id, chunk));
+      }
     }
     if (moved.tagPostIds?.length) {
-      await tx
-        .insert(socialAccountPostTags)
-        .values(
-          moved.tagPostIds.map((postId) => ({
-            postId,
-            socialAccountId: dupId,
-          })),
-        )
-        .onConflictDoNothing();
+      for (const chunk of chunkArray(moved.tagPostIds)) {
+        await tx
+          .insert(socialAccountPostTags)
+          .values(
+            chunk.map((postId) => ({
+              postId,
+              socialAccountId: dupId,
+            })),
+          )
+          .onConflictDoNothing();
+      }
     }
-    if (moved.photoIds?.length) {
-      await tx
-        .update(photos)
-        .set({ prmLocation: `profile_image:${dupId}` })
-        .where(inArray(photos.id, moved.photoIds));
+    if (moved.photoPrmLocations?.length) {
+      for (const chunk of chunkArray(moved.photoPrmLocations)) {
+        const vals = sql.join(chunk.map((p) => sql`(${p.id}, ${p.prmLocation})`), sql`, `);
+        await tx.execute(sql`
+          UPDATE photos ph SET prm_location = v.prm_location
+          FROM (VALUES ${vals}) AS v(id, prm_location)
+          WHERE ph.id = v.id
+        `);
+      }
+    } else if (moved.photoIds?.length) {
+      for (const chunk of chunkArray(moved.photoIds)) {
+        await tx
+          .update(photos)
+          .set({ prmLocation: `profile_image:${dupId}` })
+          .where(inArray(photos.id, chunk));
+      }
     }
     if (moved.peopleIds?.length) {
-      const ids = sql.join(moved.peopleIds.map((id) => sql`${id}`), sql`, `);
-      await tx.execute(sql`
-        UPDATE people
-        SET social_account_uuids = array_append(array_remove(social_account_uuids, ${dupId}), ${dupId})
-        WHERE id IN (${ids})
-      `);
+      for (const chunk of chunkArray(moved.peopleIds)) {
+        const ids = sql.join(chunk.map((id) => sql`${id}`), sql`, `);
+        await tx.execute(sql`
+          UPDATE people
+          SET social_account_uuids = array_append(array_remove(social_account_uuids, ${dupId}), ${dupId})
+          WHERE id IN (${ids})
+        `);
+      }
     }
 
     const coerceDates = (obj: Record<string, unknown>): Record<string, unknown> => {
@@ -624,29 +667,30 @@ export async function unmergeSocialAccounts(
       return out;
     };
 
-    if (moved.deletedPosts?.length) {
-      for (const dp of moved.deletedPosts) {
-        const postRow = coerceDates(dp.post);
-        await tx
-          .insert(socialAccountPosts)
-          .values(postRow as typeof socialAccountPosts.$inferInsert)
-          .onConflictDoNothing({ target: socialAccountPosts.id });
-
-        for (const tag of dp.tags ?? []) {
-          const tagRow = coerceDates(tag);
-          await tx
-            .insert(socialAccountPostTags)
-            .values(tagRow as typeof socialAccountPostTags.$inferInsert)
-            .onConflictDoNothing();
-        }
-        for (const comment of dp.comments ?? []) {
-          const commentRow = coerceDates(comment);
-          await tx
-            .insert(socialPostComments)
-            .values(commentRow as typeof socialPostComments.$inferInsert)
-            .onConflictDoNothing({ target: socialPostComments.id });
-        }
-      }
+    const dps = moved.deletedPosts ?? [];
+    // ~31 columns per post: 1,000 rows stays under Postgres's 65,535 bind-parameter limit.
+    for (const chunk of chunkArray(dps.map((dp) => coerceDates(dp.post)), 1000)) {
+      await tx
+        .insert(socialAccountPosts)
+        .values(chunk as Array<typeof socialAccountPosts.$inferInsert>)
+        .onConflictDoNothing({ target: socialAccountPosts.id });
+    }
+    for (const chunk of chunkArray(dps.flatMap((dp) => (dp.tags ?? []).map(coerceDates)))) {
+      await tx
+        .insert(socialAccountPostTags)
+        .values(chunk as Array<typeof socialAccountPostTags.$inferInsert>)
+        .onConflictDoNothing();
+    }
+    for (const chunk of chunkArray(dps.flatMap((dp) => (dp.comments ?? []).map(coerceDates)))) {
+      await tx
+        .insert(socialPostComments)
+        .values(chunk as Array<typeof socialPostComments.$inferInsert>)
+        // The merge moved this comment onto the survivor's post (instagram_comment_id is
+        // globally unique): point it back at the restored post rather than skipping it.
+        .onConflictDoUpdate({
+          target: socialPostComments.instagramCommentId,
+          set: { postId: sql`excluded.post_id` },
+        });
     }
 
     // Face groups stay merged (PLAN §15.3).

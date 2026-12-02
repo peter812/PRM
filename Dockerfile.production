@@ -23,8 +23,9 @@ COPY package*.json ./
 COPY vendor ./vendor
 # drizzle-kit (a devDependency) is needed at runtime: first start on an empty
 # database runs `npm run db:push`, which also reads drizzle.config.ts and shared/.
+# Install the exact version pinned in package-lock.json so it cannot drift.
 RUN npm ci --omit=dev \
-  && npm install --no-save --include=dev drizzle-kit@0.31.10 \
+  && npm install --no-save --include=dev "drizzle-kit@$(node -p "require('./package-lock.json').packages['node_modules/drizzle-kit'].version")" \
   && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist

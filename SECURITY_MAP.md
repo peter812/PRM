@@ -4,7 +4,7 @@
 - **Monolith**: one Express 4 process (`server/index.ts`) serves API + SPA on `0.0.0.0:PORT` (5000). Dev: Vite middleware (`server/vite.ts`); prod: `serveStatic` from `dist/public`.
 - **Frontend**: `client/src` — React 18, Vite, wouter, TanStack Query, Radix/shadcn, Leaflet/MapLibre, three/pixi. No SSR / RSC / server actions.
 - **Backend**: `server/` — Express, Drizzle ORM (`shared/schema.ts`, ~75 tables, Postgres via `server/db.ts`), zod/drizzle-zod, multer (memory), adm-zip, AWS SDK S3 (PRM-S3 / MinIO), Qdrant, MCP SDK, axios + global `fetch`.
-- **Shared**: `shared/` (schema, constants). Vendored `vendor/centrifuge-protocol-0.2.0.tgz`.
+- **Shared**: `shared/` (schema, constants). Vendored `vendor/centrifuge-protocol-0.3.0.tgz`.
 - **Background workers** (same process, started in `server/index.ts:222-238`): task-worker, OSINT scan, summaries, stories scheduler, face auto-assign/clustering, backups, Centrifuge push/pull/media jobs.
 
 ## 2. AuthN / AuthZ

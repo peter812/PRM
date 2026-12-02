@@ -14,7 +14,7 @@ import type { Op } from "@centrifuge/protocol";
 import { centrifugeEnabled } from "./centrifuge/config";
 import type { DbExec } from "./centrifuge/db-exec";
 import { enqueueAccountChanges, enqueueFollowBatch } from "./centrifuge/account-commits";
-import { imageMediaOp } from "./centrifuge/commit-builder";
+import { checkedOps, commitSource, imageMediaOp } from "./centrifuge/commit-builder";
 import { isBannedImport } from "./centrifuge/bans-guard";
 import { recordProfileChangeEvents } from "./events";
 
@@ -52,18 +52,6 @@ export interface ChokeOptions {
 
 function buildsCommit(o: ChokeOptions): boolean {
   return centrifugeEnabled() && (o.origin ?? "local") === "local" && !o.skipCommit;
-}
-
-/** PRM change sources mapped onto the protocol's known sources. */
-function commitSource(source: ChangeSource): string {
-  switch (source) {
-    case "csv-import":
-      return "xml-import";
-    case "image-pipeline":
-      return "prm-compute";
-    default:
-      return source;
-  }
 }
 
 /** Runs `fn` in the caller's transaction, or in a new one. */
@@ -168,23 +156,23 @@ export async function recordProfileImageChange(
         imageChange: image.imageChange,
         origin: opts.origin ?? "local",
       })
-      .returning({ id: socialAccountHistory.id });
+      .returning({ id: socialAccountHistory.id, detectedAt: socialAccountHistory.detectedAt });
 
     await recordProfileChangeEvents(tx, socialAccountId, {
       historyId: entry.id,
       image: { previousUrl: account.imageUrl, nextUrl: image.imageUrl, imageChange: image.imageChange },
     });
 
-    // Skipped when the outcome has no sha256: the original wasn't uploaded, so there is nothing to point at.
-    const op = buildsCommit(opts) ? imageOpFor(image, account.imageSha256) : null;
-    if (op) {
+    if (buildsCommit(opts)) {
+      // No media op when the outcome has no sha256 (the original wasn't uploaded); the profile check still goes.
+      const op = imageOpFor(image, account.imageSha256);
       await enqueueAccountChanges(tx, {
         localId: socialAccountId,
         before: {},
         after: {},
-        extraOps: [op],
+        extraOps: [...checkedOps("profile"), ...(op ? [op] : [])],
         source: commitSource(source),
-        observedAt: new Date(),
+        observedAt: entry.detectedAt,
         batchId,
         historyId: entry.id,
       });
@@ -209,31 +197,51 @@ export async function recordPostsCapture(
     authorNickname?: string | null;
   } = {},
 ): Promise<void> {
-  // Only journals. Post commits are built by the writers (centrifuge/post-commits.ts), one per post,
-  // so there is nothing to push here whether or not skipCommit is set.
-  const exec = opts.tx ?? db;
-  const [account] = await exec
-    .select({ followers: socialAccounts.followersCount, following: socialAccounts.followingCount })
-    .from(socialAccounts)
-    .where(eq(socialAccounts.id, socialAccountId));
-  if (!account) return;
+  // Post commits are built by the writers (centrifuge/post-commits.ts), one per post. This row only adds the
+  // account's "checked posts" commit.
+  const pushes = buildsCommit(opts);
+  const write = async (exec: DbExec) => {
+    const [account] = await exec
+      .select({ followers: socialAccounts.followersCount, following: socialAccounts.followingCount })
+      .from(socialAccounts)
+      .where(eq(socialAccounts.id, socialAccountId));
+    if (!account) return;
 
-  await exec.insert(socialAccountHistory).values({
-    socialAccountId,
-    batchId: crypto.randomUUID(),
-    entryKind: "direct",
-    changeSource: source,
-    captureScope: "posts",
-    origin: opts.origin ?? "local",
-    followersAfter: account.followers,
-    followingAfter: account.following,
-    postsAdded: posts.added.length,
-    postsDeleted: posts.deleted.length,
-    delta: { postsAdded: posts.added, postsDeleted: posts.deleted },
-    ...(opts.commitHash ? { commitHash: opts.commitHash } : {}),
-    ...(opts.authorInstance ? { authorInstance: opts.authorInstance } : {}),
-    ...(opts.authorNickname ? { authorNickname: opts.authorNickname } : {}),
-  });
+    const batchId = crypto.randomUUID();
+    const [entry] = await exec.insert(socialAccountHistory).values({
+      socialAccountId,
+      batchId,
+      entryKind: "direct",
+      changeSource: source,
+      captureScope: "posts",
+      origin: opts.origin ?? "local",
+      followersAfter: account.followers,
+      followingAfter: account.following,
+      postsAdded: posts.added.length,
+      postsDeleted: posts.deleted.length,
+      delta: { postsAdded: posts.added, postsDeleted: posts.deleted },
+      ...(opts.commitHash ? { commitHash: opts.commitHash } : {}),
+      ...(opts.authorInstance ? { authorInstance: opts.authorInstance } : {}),
+      ...(opts.authorNickname ? { authorNickname: opts.authorNickname } : {}),
+    }).returning({ id: socialAccountHistory.id, detectedAt: socialAccountHistory.detectedAt });
+
+    if (pushes) {
+      await enqueueAccountChanges(exec, {
+        localId: socialAccountId,
+        before: {},
+        after: {},
+        extraOps: checkedOps("posts"),
+        source: commitSource(source),
+        observedAt: entry.detectedAt,
+        batchId,
+        historyId: entry.id,
+      });
+    }
+  };
+
+  if (opts.tx) await write(opts.tx);
+  else if (pushes) await db.transaction((tx) => write(tx));
+  else await write(db);
 }
 
 export const capturesFollowers = (s: CaptureScope) => s === "both" || s === "followers";
@@ -587,8 +595,9 @@ export async function applySnapshot(snap: IngestSnapshot & ChokeOptions): Promis
     // -- Centrifuge commits (sub-plan 19) --
     // One account commit for the profile and counts, then one follow batch. The batch only
     // names directions this scope captured, because diffDirection skipped the others.
+    // Every capture sends its `checked` ops, so an unchanged capture still makes a (checks-only) commit.
     if (buildsCommit(snap)) {
-      const observedAt = new Date();
+      const observedAt = entry.detectedAt;
       const source = commitSource(snap.source);
       const snapUsername = (snap as any).username ?? (p as any).username;
       const after: Partial<SocialAccount> = {
@@ -609,7 +618,7 @@ export async function applySnapshot(snap: IngestSnapshot & ChokeOptions): Promis
         localId: snap.socialAccountId,
         before,
         after,
-        extraOps: imageOp ? [imageOp] : [],
+        extraOps: [...checkedOps(snap.scope), ...(imageOp ? [imageOp] : [])],
         source,
         observedAt,
         batchId,
@@ -761,7 +770,7 @@ export async function recordAccountProfileChanges(
         profileFieldsChanged,
         ...previousValues,
       })
-      .returning({ id: socialAccountHistory.id });
+      .returning({ id: socialAccountHistory.id, detectedAt: socialAccountHistory.detectedAt });
 
     // A hand edit is the user's own change; nothing to tell them about.
     if (source !== "manual") {
@@ -787,9 +796,9 @@ export async function recordAccountProfileChanges(
       localId: socialAccountId,
       before: existing as Partial<SocialAccount>,
       after: fields as Partial<SocialAccount>,
-      extraOps: imageOp ? [imageOp] : [],
+      extraOps: [...checkedOps("profile"), ...(imageOp ? [imageOp] : [])],
       source: commitSource(source),
-      observedAt: new Date(),
+      observedAt: entry.detectedAt,
       batchId,
       historyId: entry.id,
     });

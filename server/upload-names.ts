@@ -39,23 +39,21 @@ const CATEGORY_PREFIXES: Record<ImageCategory, string> = {
 
 const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"]);
 
-/**
- * Checks whether `buffer` starts with magic bytes matching an allowed format
- * for `kind`, preventing spoofed MIME types or extensions from bypassing upload checks.
- */
-export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false;
+function detectMagicMimeTypes(kind: UploadKind, buffer: Buffer): readonly string[] | null {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return null;
 
   if (kind === "image") {
     // JPEG: FF D8 FF
-    if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true;
+    if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+      return ["image/jpeg"];
+    }
     // PNG: 89 50 4E 47 0D 0A 1A 0A
     if (
       buffer.length >= 8 &&
       buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
       buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
     ) {
-      return true;
+      return ["image/png"];
     }
     // GIF: GIF87a / GIF89a
     if (
@@ -63,7 +61,7 @@ export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
       buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38 &&
       (buffer[4] === 0x37 || buffer[4] === 0x39) && buffer[5] === 0x61
     ) {
-      return true;
+      return ["image/gif"];
     }
     // WebP: RIFF....WEBP
     if (
@@ -71,7 +69,7 @@ export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
       buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
       buffer.subarray(8, 12).toString("ascii") === "WEBP"
     ) {
-      return true;
+      return ["image/webp"];
     }
     // HEIC/HEIF: ....ftyp<brand>
     if (
@@ -79,9 +77,9 @@ export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
       buffer.subarray(4, 8).toString("ascii") === "ftyp" &&
       HEIC_BRANDS.has(buffer.subarray(8, 12).toString("ascii"))
     ) {
-      return true;
+      return ["image/heic", "image/heif"];
     }
-    return false;
+    return null;
   }
 
   // media: MP4 / MOV / M4A (ISO BMFF ftyp box, excluding HEIC image brands)
@@ -90,15 +88,15 @@ export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
     buffer.subarray(4, 8).toString("ascii") === "ftyp" &&
     !HEIC_BRANDS.has(buffer.subarray(8, 12).toString("ascii"))
   ) {
-    return true;
+    return ["video/mp4", "video/quicktime", "audio/mp4", "audio/x-m4a"];
   }
   // WebM / Matroska: 1A 45 DF A3
   if (buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
-    return true;
+    return ["video/webm"];
   }
   // OGG: OggS
   if (buffer.length >= 4 && buffer.subarray(0, 4).toString("ascii") === "OggS") {
-    return true;
+    return ["audio/ogg"];
   }
   // WAV: RIFF....WAVE
   if (
@@ -106,16 +104,30 @@ export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
     buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
     buffer.subarray(8, 12).toString("ascii") === "WAVE"
   ) {
-    return true;
+    return ["audio/wav"];
   }
-  // MP3: ID3 tag or MPEG audio frame sync
+  // MP3: ID3 tag or valid MPEG audio frame sync (reject UTF-16 LE BOM 0xFF 0xFE and reserved layer 0x00)
   if (buffer.length >= 3 && buffer.subarray(0, 3).toString("ascii") === "ID3") {
-    return true;
+    return ["audio/mpeg"];
   }
-  if (buffer.length >= 2 && buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) {
-    return true;
+  if (
+    buffer.length >= 2 &&
+    buffer[0] === 0xff &&
+    (buffer[1] & 0xe0) === 0xe0 &&
+    (buffer[1] & 0x06) !== 0x00 &&
+    buffer[1] !== 0xfe
+  ) {
+    return ["audio/mpeg"];
   }
-  return false;
+  return null;
+}
+
+/**
+ * Checks whether `buffer` starts with magic bytes matching an allowed format
+ * for `kind`, preventing spoofed MIME types or extensions from bypassing upload checks.
+ */
+export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
+  return detectMagicMimeTypes(kind, buffer) !== null;
 }
 
 export function isSafeUploadExtension(kind: UploadKind, ext: string): boolean {
@@ -130,11 +142,18 @@ export function isSafeUploadExtension(kind: UploadKind, ext: string): boolean {
  */
 export function newUploadName(kind: UploadKind, originalFilename: string, mimeType: string, category?: ImageCategory, buffer?: Buffer): { fileName: string; key: string } {
   const spec = UPLOAD_KINDS[kind];
-  if (!spec.mimeTypes.has(mimeType.toLowerCase())) {
+  const normalizedMime = mimeType.toLowerCase();
+  if (!spec.mimeTypes.has(normalizedMime)) {
     throw new Error(`Invalid or unsafe ${kind} MIME type`);
   }
-  if (buffer !== undefined && !hasValidMagicBytes(kind, buffer)) {
-    throw new Error(`Invalid or unsafe ${kind} file signature`);
+  if (buffer !== undefined) {
+    const matchedMimes = detectMagicMimeTypes(kind, buffer);
+    if (!matchedMimes) {
+      throw new Error(`Invalid or unsafe ${kind} file signature`);
+    }
+    if (!matchedMimes.includes(normalizedMime)) {
+      throw new Error(`File signature does not match declared MIME type ${mimeType}`);
+    }
   }
   let ext = originalFilename.split(".").pop()?.toLowerCase() || spec.fallbackExt;
   if (!spec.extensions.has(ext)) ext = spec.fallbackExt;

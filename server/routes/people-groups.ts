@@ -2,8 +2,9 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "../storage";
+import { escapeLike } from "../search";
 import { db } from "../db";
-import { interactions, relationshipTypes, interactionTypes, people, relationships, socialNetworkChanges, socialAccountPosts, socialAccounts, socialAccountHistory, photos, aiChats, dailyNotes, notes, groups, truePersonSearch, socialFollows, tasks, type Task, type SocialAccountWithCurrentProfile, type ExtensionSession, type AiChatMessage, type AiToolCallTrace } from "@shared/schema";
+import { interactions, relationshipTypes, interactionTypes, people, relationships, socialNetworkChanges, socialAccountPosts, socialAccounts, socialAccountHistory, photos, aiChats, dailyNotes, notes, groups, subGroups, truePersonSearch, socialFollows, tasks, type Task, type SocialAccountWithCurrentProfile, type ExtensionSession, type AiChatMessage, type AiToolCallTrace } from "@shared/schema";
 import crypto from "crypto";
 import { z } from "zod";
 import { eq, or, sql, isNotNull, and, inArray, desc, gte, lte, type SQL } from "drizzle-orm";
@@ -81,13 +82,6 @@ function parsePagination(
   return { limit, offset };
 }
 
-function paginateSlice<T>(items: T[], limit: number | undefined, offset: number): T[] {
-  if (limit !== undefined) {
-    return items.slice(offset, offset + limit);
-  }
-  return offset > 0 ? items.slice(offset) : items;
-}
-
 // NOTE: The global "/api" auth gate (and its PUBLIC_API_PATHS allowlist) lives
 // in server/routes/auth-setup.ts, which is registered first and protects every
 // /api route in all modules. Do not add a separate allowlist here.
@@ -160,14 +154,83 @@ export function registerRoutes(app: Express) {
       try {
         const includeRelationships = req.query.includeRelationships === 'true';
         const { limit, offset } = parsePagination(req.query);
-        
-        if (includeRelationships) {
-          const peopleList = await storage.getAllPeopleWithRelationships();
-          res.json(paginateSlice(peopleList, limit, offset));
-        } else {
-          const peopleList = await storage.getAllPeople();
-          res.json(paginateSlice(peopleList, limit, offset));
+
+        if (includeRelationships && limit === undefined && offset === 0) {
+          return res.json(await storage.getAllPeopleWithRelationships());
         }
+
+        let peopleQuery = db.select().from(people).orderBy(people.id).$dynamic();
+        if (limit !== undefined) peopleQuery = peopleQuery.limit(limit);
+        if (offset > 0) peopleQuery = peopleQuery.offset(offset);
+        const page = await peopleQuery;
+
+        if (!includeRelationships) {
+          return res.json(page);
+        }
+        if (page.length === 0) {
+          return res.json([]);
+        }
+
+        const pageIds = page.map((p) => p.id);
+        const pageRelationships = await db
+          .select({
+            id: relationships.id,
+            fromPersonId: relationships.fromPersonId,
+            toPersonId: relationships.toPersonId,
+            typeId: relationships.typeId,
+            notes: relationships.notes,
+            createdAt: relationships.createdAt,
+            relatedPerson: people,
+            type: relationshipTypes,
+            direction: sql<string>`'from'`.as('direction'),
+          })
+          .from(relationships)
+          .innerJoin(people, eq(relationships.toPersonId, people.id))
+          .leftJoin(relationshipTypes, eq(relationships.typeId, relationshipTypes.id))
+          .where(inArray(relationships.fromPersonId, pageIds))
+          .unionAll(
+            db
+              .select({
+                id: relationships.id,
+                fromPersonId: relationships.fromPersonId,
+                toPersonId: relationships.toPersonId,
+                typeId: relationships.typeId,
+                notes: relationships.notes,
+                createdAt: relationships.createdAt,
+                relatedPerson: people,
+                type: relationshipTypes,
+                direction: sql<string>`'to'`.as('direction'),
+              })
+              .from(relationships)
+              .innerJoin(people, eq(relationships.fromPersonId, people.id))
+              .leftJoin(relationshipTypes, eq(relationships.typeId, relationshipTypes.id))
+              .where(inArray(relationships.toPersonId, pageIds))
+          );
+
+        const relationshipsByPersonId = new Map<string, any[]>();
+        for (const rel of pageRelationships) {
+          const personId = rel.direction === 'from' ? rel.fromPersonId : rel.toPersonId;
+          let list = relationshipsByPersonId.get(personId);
+          if (!list) {
+            list = [];
+            relationshipsByPersonId.set(personId, list);
+          }
+          list.push({
+            id: rel.id,
+            fromPersonId: rel.fromPersonId,
+            toPersonId: rel.toPersonId,
+            typeId: rel.typeId,
+            notes: rel.notes,
+            createdAt: rel.createdAt,
+            toPerson: rel.relatedPerson,
+            type: rel.type || undefined,
+          });
+        }
+
+        res.json(page.map((p) => ({
+          ...p,
+          relationships: relationshipsByPersonId.get(p.id) || [],
+        })));
       } catch (error) {
         console.error("Error fetching people:", error);
         res.status(500).json({ error: "Failed to fetch people" });
@@ -270,47 +333,111 @@ export function registerRoutes(app: Express) {
         const creationStopDate = req.query.creation_stop_date as string | undefined;
         const connectedToMe = req.query.connected_to_me as string | undefined;
         const { limit, offset } = parsePagination(req.query, 200);
-        
+
         if (!query) {
           return res.status(400).json({ error: "Search query parameter 'q' is required" });
         }
-  
-        let matchedPeople = await storage.getAllPeople(query);
-        
-        // Filter by creation date range
+
+        const escaped = escapeLike(query);
+        const likePattern = `%${escaped}%`;
+        const startPattern = `${escaped}%`;
+
+        const textCond = sql`(
+            ${people.firstName} ILIKE ${likePattern} OR
+            ${people.lastName} ILIKE ${likePattern} OR
+            CONCAT(${people.firstName}, ' ', ${people.lastName}) ILIKE ${likePattern} OR
+            CONCAT(${people.lastName}, ' ', ${people.firstName}) ILIKE ${likePattern} OR
+            ${people.nickname} ILIKE ${likePattern} OR
+            ${people.maidenName} ILIKE ${likePattern} OR
+            CONCAT(${people.nickname}, ' ', ${people.lastName}) ILIKE ${likePattern} OR
+            CONCAT(${people.firstName}, ' ', ${people.maidenName}) ILIKE ${likePattern} OR
+            ${people.email} ILIKE ${likePattern} OR
+            ${people.company} ILIKE ${likePattern} OR
+            EXISTS (
+              SELECT 1 FROM unnest(${people.tags}) AS tag
+              WHERE tag ILIKE ${likePattern}
+            )
+          )`;
+        const baseConds: SQL[] = [textCond];
+
         if (creationStartDate) {
-          const startTimestamp = new Date(creationStartDate).getTime();
-          matchedPeople = matchedPeople.filter(p => new Date(p.createdAt).getTime() >= startTimestamp);
+          const startDate = new Date(creationStartDate);
+          if (Number.isNaN(startDate.getTime())) {
+            return res.status(400).json({ error: "Invalid creation_start_date" });
+          }
+          baseConds.push(gte(people.createdAt, startDate));
         }
-        
+
         if (creationStopDate) {
-          const stopTimestamp = new Date(creationStopDate).getTime();
-          matchedPeople = matchedPeople.filter(p => new Date(p.createdAt).getTime() <= stopTimestamp);
+          const stopDate = new Date(creationStopDate);
+          if (Number.isNaN(stopDate.getTime())) {
+            return res.status(400).json({ error: "Invalid creation_stop_date" });
+          }
+          baseConds.push(lte(people.createdAt, stopDate));
         }
-        
-        // Filter by connection to ME user
+
         if (connectedToMe === 'true') {
           const meId = await storage.getMePersonId();
           if (meId) {
-            // Get relationships involving the ME user
-            const meRelationships = await db
-              .select({
-                fromPersonId: relationships.fromPersonId,
-                toPersonId: relationships.toPersonId,
-              })
-              .from(relationships)
-              .where(or(eq(relationships.fromPersonId, meId), eq(relationships.toPersonId, meId)));
-            const connectedPersonIds = new Set(
-              meRelationships.map(rel => 
-                rel.fromPersonId === meId ? rel.toPersonId : rel.fromPersonId
-              )
+            baseConds.push(
+              sql`EXISTS (
+                SELECT 1 FROM ${relationships} r
+                WHERE (r.from_person_id = ${meId} AND r.to_person_id = ${people.id})
+                   OR (r.to_person_id = ${meId} AND r.from_person_id = ${people.id})
+              )`
             );
-            
-            matchedPeople = matchedPeople.filter(p => connectedPersonIds.has(p.id));
           }
         }
-  
-        res.json(paginateSlice(matchedPeople, limit, offset).map(p => ({
+
+        const runSearch = (lowValue: boolean) => {
+          let q = db
+            .select({
+              id: people.id,
+              firstName: people.firstName,
+              lastName: people.lastName,
+              imageUrl: people.imageUrl,
+              title: people.title,
+            })
+            .from(people)
+            .where(and(eq(people.isLowValue, lowValue ? 1 : 0), ...baseConds))
+            .orderBy(
+              sql`CASE
+                WHEN ${people.firstName} ILIKE ${startPattern} OR ${people.nickname} ILIKE ${startPattern} THEN 0
+                WHEN ${people.lastName} ILIKE ${startPattern} THEN 1
+                ELSE 2
+              END`,
+              sql`CASE
+                WHEN ${people.firstName} ILIKE ${startPattern} THEN ${people.firstName}
+                WHEN ${people.lastName} ILIKE ${startPattern} THEN ${people.lastName}
+                ELSE ${people.firstName}
+              END`,
+              sql`CASE
+                WHEN ${people.firstName} ILIKE ${startPattern} THEN ${people.lastName}
+                WHEN ${people.lastName} ILIKE ${startPattern} THEN ${people.firstName}
+                ELSE ${people.lastName}
+              END`
+            )
+            .$dynamic();
+          if (limit !== undefined) q = q.limit(limit);
+          if (offset > 0) q = q.offset(offset);
+          return q;
+        };
+
+        let page = await runSearch(false);
+        if (page.length === 0) {
+          // Low-value people are searched only when no standard person matches the text at all
+          // (date / connected filters don't widen the fallback), as storage.getAllPeople did.
+          const [hasStandard] = await db
+            .select({ id: people.id })
+            .from(people)
+            .where(and(eq(people.isLowValue, 0), textCond))
+            .limit(1);
+          if (!hasStandard) {
+            page = await runSearch(true);
+          }
+        }
+
+        res.json(page.map(p => ({
           id: p.id,
           uuid: p.id,
           name: `${p.firstName} ${p.lastName}`.trim(),
@@ -1103,8 +1230,33 @@ export function registerRoutes(app: Express) {
     app.get("/api/groups", async (req, res) => {
       try {
         const { limit, offset } = parsePagination(req.query);
-        const groupsList = await storage.getAllGroups();
-        res.json(paginateSlice(groupsList, limit, offset));
+        if (limit === undefined && offset === 0) {
+          return res.json(await storage.getAllGroups());
+        }
+        let groupsQuery = db.select().from(groups).orderBy(groups.id).$dynamic();
+        if (limit !== undefined) groupsQuery = groupsQuery.limit(limit);
+        if (offset > 0) groupsQuery = groupsQuery.offset(offset);
+        const page = await groupsQuery;
+        if (page.length === 0) return res.json([]);
+
+        const pageIds = page.map((g) => g.id);
+        const saCounts = await db
+          .select({
+            groupId: socialAccounts.groupId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(socialAccounts)
+          .where(inArray(socialAccounts.groupId, pageIds))
+          .groupBy(socialAccounts.groupId);
+
+        const countMap = new Map<string, number>();
+        for (const row of saCounts) {
+          if (row.groupId) countMap.set(row.groupId, row.count);
+        }
+        res.json(page.map((g) => ({
+          ...g,
+          socialAccountCount: countMap.get(g.id) || 0,
+        })));
       } catch (error) {
         console.error("Error fetching groups:", error);
         res.status(500).json({ error: "Failed to fetch groups" });
@@ -1185,8 +1337,22 @@ export function registerRoutes(app: Express) {
     app.get("/api/subgroups", async (req, res) => {
       try {
         const { limit, offset } = parsePagination(req.query);
-        const subGroupsList = await storage.getAllSubGroups();
-        res.json(paginateSlice(subGroupsList, limit, offset));
+        let query = db
+          .select({
+            id: subGroups.id,
+            groupId: subGroups.groupId,
+            name: subGroups.name,
+            color: subGroups.color,
+            members: subGroups.members,
+            createdAt: subGroups.createdAt,
+          })
+          .from(subGroups)
+          .innerJoin(groups, eq(subGroups.groupId, groups.id))
+          .orderBy(subGroups.id)
+          .$dynamic();
+        if (limit !== undefined) query = query.limit(limit);
+        if (offset > 0) query = query.offset(offset);
+        res.json(await query);
       } catch (error) {
         console.error("Error fetching all sub groups:", error);
         res.status(500).json({ error: "Failed to fetch sub groups" });

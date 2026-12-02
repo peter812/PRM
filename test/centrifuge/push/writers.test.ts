@@ -9,6 +9,7 @@ import { afterAccountUpdate, afterAccountUpdateById, afterSentNotesChange } from
 import { storage } from "../../../server/storage";
 import { slugToTypeId } from "../../../server/centrifuge/fields-map";
 import { insertAccount, resetDb } from "../../helpers/db";
+import { isolateEnv } from "../../helpers/fake";
 
 async function drafts() {
   const rows = await db.select().from(centrifugeOutbox).orderBy(asc(centrifugeOutbox.id));
@@ -17,6 +18,8 @@ async function drafts() {
 const fields = (d: StoredDraft) => d.ops.map((o) => (o as { field: string }).field);
 
 describe("writer hooks (docs/centrifuge-writer-audit.md)", () => {
+  isolateEnv();
+
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";

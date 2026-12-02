@@ -47,7 +47,8 @@ type Match = {
   terms: string[];
 };
 
-const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+/** Escape LIKE/ILIKE wildcards so user text matches literally (Postgres' default escape is `\`). */
+export const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const list = (values: string[]) => sql.join(values.map((v) => sql`${v}`), sql`, `);
 
@@ -225,16 +226,21 @@ async function mediaRow(m: Match, opts: SearchOptions, limit: number, offset: nu
     : sql``;
   const postDate = dateCond(sql`p.posted_at`, opts);
   const images = sql`CASE WHEN jsonb_typeof(p.ai_summary -> 'images') = 'array' THEN p.ai_summary -> 'images' ELSE '[]'::jsonb END`;
-  const imageText = sql`(SELECT string_agg(e ->> 'description', ' ') FROM jsonb_array_elements(${images}) e)`;
   const parts: SQL[] = [];
 
   if (opts.include.has("stories")) {
-    const hay = sql`concat_ws(' ', p.ai_summary ->> 'overview', ${imageText}, p.description)`;
     parts.push(sql`
-      SELECT 'story' AS kind, p.id, 0 AS image_index, p.content, NULL AS location, ${hay} AS text,
-        p.social_account_id AS account_id, NULL AS message_id, p.posted_at AS date, ${m.rank(hay)} AS rank
+      SELECT 'story' AS kind, p.id, 0 AS image_index, p.content, NULL AS location, h.hay AS text,
+        p.social_account_id AS account_id, NULL AS message_id, p.posted_at AS date, ${m.rank(sql`h.hay`)} AS rank
       FROM social_account_posts p
-      WHERE p.post_type = 'story' AND NOT p.is_deleted AND ${m.where(hay, sql`p.id`)} AND ${postDate} ${postAccount}`);
+      CROSS JOIN LATERAL (
+        SELECT string_agg(e ->> 'description', ' ') AS img_text
+        FROM jsonb_array_elements(${images}) e
+      ) img
+      CROSS JOIN LATERAL (
+        SELECT concat_ws(' ', p.ai_summary ->> 'overview', img.img_text, p.description) AS hay
+      ) h
+      WHERE p.post_type = 'story' AND NOT p.is_deleted AND ${m.where(sql`h.hay`, sql`p.id`)} AND ${postDate} ${postAccount}`);
   }
   if (opts.include.has("posts")) {
     const desc = sql`(img ->> 'description')`;
@@ -338,12 +344,18 @@ async function dailyNotesRow(m: Match, opts: SearchOptions, limit: number, offse
 }
 
 async function chatsRow(m: Match, opts: SearchOptions, limit: number, offset: number): Promise<ChatHit[]> {
-  const text = sql`(SELECT string_agg(e ->> 'content', ' ') FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.messages) = 'array' THEN c.messages ELSE '[]'::jsonb END) e)`;
-  const hay = sql`concat_ws(' ', c.title, ${text})`;
   const result = await rows(sql`
-    SELECT c.id, c.title, ${text} AS text, c.updated_at FROM ai_chats c
-    WHERE ${m.where(hay, sql`c.id`)} AND ${dateCond(sql`c.updated_at`, opts)}
-    ORDER BY ${m.rank(hay)}, c.updated_at DESC LIMIT ${limit} OFFSET ${offset}`);
+    SELECT c.id, c.title, t.msg_text AS text, c.updated_at
+    FROM ai_chats c
+    CROSS JOIN LATERAL (
+      SELECT string_agg(e ->> 'content', ' ') AS msg_text
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.messages) = 'array' THEN c.messages ELSE '[]'::jsonb END) e
+    ) t
+    CROSS JOIN LATERAL (
+      SELECT concat_ws(' ', c.title, t.msg_text) AS hay
+    ) h
+    WHERE ${m.where(sql`h.hay`, sql`c.id`)} AND ${dateCond(sql`c.updated_at`, opts)}
+    ORDER BY ${m.rank(sql`h.hay`)}, c.updated_at DESC LIMIT ${limit} OFFSET ${offset}`);
   return result.map((r) => ({ id: r.id, title: r.title || "Chat", snippet: snippet(r.text, m.terms), date: iso(r.updated_at) }));
 }
 

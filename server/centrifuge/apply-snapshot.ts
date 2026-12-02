@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { AccountSnapshot } from "@centrifuge/protocol";
 import { socialAccountHistory, socialAccounts, type SocialAccount } from "@shared/schema";
 import { recordAccountProfileChanges } from "../social-account-history";
@@ -152,7 +152,13 @@ export async function applySnapshot(
     await tx
       .update(socialAccountHistory)
       .set({ commitHash: s.headHash })
-      .where(eq(socialAccountHistory.socialAccountId, localId));
+      .where(
+        and(
+          eq(socialAccountHistory.socialAccountId, localId),
+          eq(socialAccountHistory.origin, "remote"),
+          isNull(socialAccountHistory.commitHash),
+        ),
+      );
   }
 
   await tx.update(socialAccounts).set(updates).where(eq(socialAccounts.id, localId));

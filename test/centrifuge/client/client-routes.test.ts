@@ -15,7 +15,7 @@ import { STATE_KEYS, setState } from "../../../server/centrifuge/state";
 import { registerCentrifugeRoutes } from "../../../server/routes/centrifuge";
 import type { FakeCentrifuge } from "../../fake-centrifuge";
 import { resetDb } from "../../helpers/db";
-import { configureFor, startFakeAndConfigure } from "../../helpers/fake";
+import { configureFor, isolateEnv, startFakeAndConfigure } from "../../helpers/fake";
 
 const bannedIds = new Set<string>();
 
@@ -36,6 +36,7 @@ function sha(n: number): string {
 }
 
 describe("Centrifuge client & proxy routes", () => {
+  isolateEnv();
   let fake: FakeCentrifuge;
   let authed = true;
   const app = express();

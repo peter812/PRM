@@ -177,9 +177,22 @@ export function TaskTrackerModal() {
 
     // Not cleared on re-run: the next poll would otherwise cancel the hide before it fires
     if (timeoutsToSchedule.length > 0) {
-      setTimeout(() => dismiss(timeoutsToSchedule), 8000);
+      const id = setTimeout(() => {
+        dismissTimeoutsRef.current = dismissTimeoutsRef.current.filter((t) => t !== id);
+        dismiss(timeoutsToSchedule);
+      }, 8000);
+      dismissTimeoutsRef.current.push(id);
     }
   }, [tasks, socialJobs, storyRuns]);
+
+  const dismissTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  useEffect(() => {
+    return () => {
+      dismissTimeoutsRef.current.forEach(clearTimeout);
+      dismissTimeoutsRef.current = [];
+    };
+  }, []);
 
   const dismiss = (keys: string[]) => {
     if (keys.length === 0) return;
@@ -199,6 +212,7 @@ export function TaskTrackerModal() {
     mutationFn: async (task: TrackedTask) => (await apiRequest("DELETE", `/api/tasks/${task.id}`)).json(),
     onSuccess: (_, task) => {
       queryClient.invalidateQueries({ queryKey: ["/api/tasks"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/tasks/current"] });
       toast({ title: "Task cancelled" });
       setTrackedTasks((curr) =>
         curr[task.key] ? { ...curr, [task.key]: { ...curr[task.key], status: "cancelled" } } : curr

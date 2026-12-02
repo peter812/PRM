@@ -6,6 +6,7 @@ import { db } from "../db";
 import { sql, eq, or } from "drizzle-orm";
 import { storyImporters } from "@shared/schema";
 import { storiesServiceHeaders, storiesServiceUrl } from "../stories-scheduler";
+import { assertSafeServiceUrl } from "../utils/ssrf";
 import { centrifugeEnabled } from "../centrifuge/config";
 import { STATE_KEYS, getState } from "../centrifuge/state";
 
@@ -18,7 +19,7 @@ interface ServiceHealthResult {
 
 const HEALTH_CACHE_TTL_MS = 15_000;
 
-function withTtlCache<T>(fn: () => Promise<T>, ttlMs = HEALTH_CACHE_TTL_MS): () => Promise<T> {
+function withTtlCache<T extends { ok: boolean }>(fn: () => Promise<T>, ttlMs = HEALTH_CACHE_TTL_MS): () => Promise<T> {
   let cached: { value: T; expiresAt: number } | null = null;
   let inFlight: Promise<T> | null = null;
   return async () => {
@@ -27,7 +28,7 @@ function withTtlCache<T>(fn: () => Promise<T>, ttlMs = HEALTH_CACHE_TTL_MS): () 
     if (inFlight) return inFlight;
     inFlight = fn().then(
       (value) => {
-        cached = { value, expiresAt: Date.now() + ttlMs };
+        cached = value.ok ? { value, expiresAt: Date.now() + ttlMs } : null;
         inFlight = null;
         return value;
       },
@@ -57,7 +58,7 @@ async function checkCompute(): Promise<ServiceHealthResult> {
     ]);
     const apiUrl = computeUrl || faceUrl || "";
     if (!apiUrl.trim()) {
-      return { ok: false, status: "not_configured", message: "API URL not configured (default: http://localhost:8001)" };
+      return { ok: false, status: "not_configured", message: "API URL not configured (default: http://localhost:8005)" };
     }
     const base = apiUrl.replace(/\/+$/, "");
     const resp = await fetch(`${base}/api/setup-status`, { signal: AbortSignal.timeout(4000) });
@@ -83,6 +84,7 @@ async function checkStories(): Promise<ServiceHealthResult> {
     const apiUrl = storiesServiceUrl(importer);
     if (!apiUrl) return { ok: false, status: "not_configured", message: `${label}service URL not set` };
     try {
+      await assertSafeServiceUrl(apiUrl, "Stories service URL");
       const resp = await fetch(`${apiUrl}/status`, { method: "POST", headers: storiesServiceHeaders(importer), redirect: "error", signal: AbortSignal.timeout(3000) });
       if (!resp.ok) return { ok: false, status: "degraded", message: `${label}service returned HTTP ${resp.status}` };
       const body = (await resp.json()) as { running?: boolean; pausedUntil?: string | null };

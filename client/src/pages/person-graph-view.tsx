@@ -136,6 +136,7 @@ export default function PersonGraphView({
   const [crowdColorScheme, setCrowdColorScheme] = useState<"pastel" | "emerald" | "amber" | "sky">("pastel");
   const [crowdSphereOpacity, setCrowdSphereOpacity] = useState(0.15);
   const crowdSphereMeshesMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const updateBoundingSphereRef = useRef<() => void>(() => {});
   // Shared geometry/material pool — see graph-three-resources for why a fresh
   // geometry and material per node is what caps these scenes.
   const resourcesRef = useRef<GraphResourceCache | null>(null);
@@ -440,6 +441,7 @@ export default function PersonGraphView({
       if (!fg || !showCrowds || activeGroups.length === 0) {
         crowdSphereMeshesMapRef.current.forEach((mesh) => {
           if (fg) fg.scene().remove(mesh);
+          (mesh.material as THREE.Material)?.dispose();
         });
         crowdSphereMeshesMapRef.current.clear();
         return;
@@ -452,6 +454,7 @@ export default function PersonGraphView({
       crowdSphereMeshesMapRef.current.forEach((mesh, gId) => {
         if (!activeGroupIds.has(gId)) {
           fg.scene().remove(mesh);
+          (mesh.material as THREE.Material)?.dispose();
           crowdSphereMeshesMapRef.current.delete(gId);
         }
       });
@@ -462,6 +465,7 @@ export default function PersonGraphView({
           const existing = crowdSphereMeshesMapRef.current.get(g.id);
           if (existing) {
             fg.scene().remove(existing);
+            (existing.material as THREE.Material)?.dispose();
             crowdSphereMeshesMapRef.current.delete(g.id);
           }
           return;
@@ -480,6 +484,7 @@ export default function PersonGraphView({
           const existing = crowdSphereMeshesMapRef.current.get(g.id);
           if (existing) {
             fg.scene().remove(existing);
+            (existing.material as THREE.Material)?.dispose();
             crowdSphereMeshesMapRef.current.delete(g.id);
           }
           return;
@@ -528,6 +533,8 @@ export default function PersonGraphView({
         (mesh.material as THREE.MeshBasicMaterial).opacity = crowdSphereOpacity;
       });
     };
+
+    updateBoundingSphereRef.current = updateBoundingSphere;
 
     if (!fgRef.current) {
       const factory = ForceGraph3D as unknown as (
@@ -599,14 +606,14 @@ export default function PersonGraphView({
       // every third tick and once more when the engine settles.
       let tick = 0;
       (fg as any).onEngineTick(() => {
-        if (++tick % 3 === 0) updateBoundingSphere();
+        if (++tick % 3 === 0) updateBoundingSphereRef.current();
       });
-      (fg as any).onEngineStop(updateBoundingSphere);
+      (fg as any).onEngineStop(() => updateBoundingSphereRef.current());
 
       fgRef.current = fg;
     } else {
       fgRef.current.graphData(gData);
-      setTimeout(updateBoundingSphere, 100);
+      setTimeout(() => updateBoundingSphereRef.current(), 100);
     }
   }, [
     people,

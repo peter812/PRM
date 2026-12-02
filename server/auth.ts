@@ -6,6 +6,7 @@ import crypto, { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
 import { storage } from "./storage";
 import { User as SelectUser, ExtensionSession } from "@shared/schema";
+import { csrfOriginCheck } from "./middleware/csrf";
 
 export type User = SelectUser;
 
@@ -102,7 +103,7 @@ export function setupAuth(app: Express) {
     res.status(200).json(publicUser(req.user!));
   });
 
-  app.post("/api/logout", (req, res, next) => {
+  app.post("/api/logout", csrfOriginCheck, (req, res, next) => {
     req.logout((err) => {
       if (err) return next(err);
       res.sendStatus(200);

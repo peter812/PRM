@@ -70,18 +70,22 @@ function canCreate(row: SocialAccount): boolean {
 /**
  * Like ensureAccountCreated, but says whether this call enqueued the create
  * ("created"), the account already exists or is queued ("exists"), or it may not be pushed (false).
+ * `initial` overrides fields of the current row in the create (bootstrap creates from the oldest known state);
+ * `batchId` puts the create in that history row's batch.
  */
 export async function ensureAccountCreatedDetailed(
   tx: DbExec,
   localId: string,
   source: string,
   observedAt: Date,
-  historyId?: string,
+  opts: { historyId?: string; initial?: Partial<SocialAccount>; batchId?: string } = {},
 ): Promise<"created" | "exists" | false> {
+  const { historyId, initial, batchId } = opts;
   if (!centrifugeEnabled()) return false;
   if (!(await mayPushAccount(localId, tx))) return false;
-  const row = await loadAccount(tx, localId);
-  if (!row) return false;
+  const current = await loadAccount(tx, localId);
+  if (!current) return false;
+  const row = initial ? { ...current, ...initial } : current;
   if (row.centrifugeId) return "exists";
   if ((await idsWithQueuedCreate(tx, [localId])).has(localId)) return "exists";
   // DECISION: an account with no protocol type or no identity can't satisfy the create rule, so it isn't pushed.
@@ -89,6 +93,7 @@ export async function ensureAccountCreatedDetailed(
   const draft: StoredDraft = {
     ...accountCreateDraft({ localId, row, source, observedAt }),
     ...(historyId ? { historyId } : {}),
+    ...(batchId ? { batchId } : {}),
   };
   await enqueueCommit(tx, draft, "observation");
   await markObserved(tx, localId, draft);
@@ -151,7 +156,10 @@ export async function enqueueAccountChanges(
   },
 ): Promise<void> {
   if (!centrifugeEnabled()) return;
-  const created = await ensureAccountCreatedDetailed(tx, p.localId, p.source, p.observedAt, p.historyId);
+  const created = await ensureAccountCreatedDetailed(tx, p.localId, p.source, p.observedAt, {
+    historyId: p.historyId,
+    batchId: p.batchId,
+  });
   if (created === false) return;
 
   // A create just queued carries the row as it is now. Some callers write the row after the
@@ -207,8 +215,13 @@ export async function enqueueFollowBatch(
   if (total === 0) return;
   if (!(await ensureAccountCreated(tx, p.localId, p.source, p.observedAt))) return;
 
-  // Stub creates go into the outbox before the batch, so they are sent first.
-  await ensureStubsCreated(tx, [...p.followerIdsAdded, ...p.followingIdsAdded], p.observedAt);
+  // Stub creates go into the outbox before the batch, so they are sent first. Removed ids too: a bootstrap
+  // replaying old history can remove an account no earlier batch named.
+  await ensureStubsCreated(
+    tx,
+    [...p.followerIdsAdded, ...p.followingIdsAdded, ...p.followerIdsRemoved, ...p.followingIdsRemoved],
+    p.observedAt,
+  );
 
   const [self] = await cfIdsFor(tx, [p.localId]);
   const draft = followBatchDraft({

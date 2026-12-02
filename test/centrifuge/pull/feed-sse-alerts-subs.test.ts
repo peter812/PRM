@@ -20,9 +20,10 @@ import { autoSubscribeSweep, trackLocally } from "../../../server/centrifuge/sub
 import { clearKeyCache } from "../../../server/centrifuge/verify";
 import type { FakeCentrifuge } from "../../fake-centrifuge";
 import { insertAccount, resetDb } from "../../helpers/db";
-import { startFakeAndConfigure } from "../../helpers/fake";
+import { isolateEnv, startFakeAndConfigure } from "../../helpers/fake";
 
 describe("pull: feed loop, SSE, alerts, subscriptions, disabled", () => {
+  isolateEnv();
   let fake: FakeCentrifuge | null = null;
 
   beforeEach(async () => {
@@ -36,8 +37,6 @@ describe("pull: feed loop, SSE, alerts, subscriptions, disabled", () => {
     vi.restoreAllMocks();
     resetPullWorkerForTests();
     clearKeyCache();
-    process.env.CENTRIFUGE_ENABLED = "true";
-    resetCentrifugeConfigForTests();
     const outbox = await db.select().from(centrifugeOutbox);
     expect(outbox).toHaveLength(0);
     if (fake) {
@@ -117,10 +116,29 @@ describe("pull: feed loop, SSE, alerts, subscriptions, disabled", () => {
         commitsCount += 1;
       },
       () => {},
+      () => {},
     );
-    await new Promise((r) => setTimeout(r, 150));
-    expect(commitsCount).toBeGreaterThanOrEqual(1);
-    sse.stop();
+    try {
+      const sseOpenDeadline = Date.now() + 1000;
+      while (commitsCount < 1 && Date.now() < sseOpenDeadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(commitsCount).toBeGreaterThanOrEqual(1);
+
+      const beforeDrop = commitsCount;
+      const streamsBeforeDrop = f.requests.filter((r) => r.method === "GET" && r.path.startsWith("/v1/events")).length;
+      f.dropSseClients();
+      // sse-client INITIAL_BACKOFF_MS is 1000ms; wait for it to reconnect and receive the initial commits event.
+      const reconnectDeadline = Date.now() + 2500;
+      while (commitsCount <= beforeDrop && Date.now() < reconnectDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(commitsCount).toBeGreaterThan(beforeDrop);
+      const eventStreams = f.requests.filter((r) => r.method === "GET" && r.path.startsWith("/v1/events"));
+      expect(eventStreams.length).toBeGreaterThan(streamsBeforeDrop);
+    } finally {
+      sse.stop();
+    }
   });
 
   it("polls alerts idempotently, acks expired, drops bad signature, and calls /v1/alerts/:id/ack", async () => {
@@ -140,16 +158,27 @@ describe("pull: feed loop, SSE, alerts, subscriptions, disabled", () => {
       audience: "all",
       expiresAt: new Date(Date.now() - 10_000).toISOString(),
     });
+    f.injectAlert(
+      {
+        source: "admin",
+        kind: "notice",
+        severity: "critical",
+        title: "Tampered alert",
+        audience: "all",
+      },
+      { signature: Buffer.from("bad-signature").toString("base64") },
+    );
 
     const count1 = await pollAlerts();
     expect(count1).toBe(2);
 
-    // Reset lastAlertId and poll again -> still 1 Event per alert
+    // Reset lastAlertId and poll again -> still 1 Event per valid alert, tampered skipped
     await setState(STATE_KEYS.lastAlertId, null);
     await pollAlerts();
 
     const rows = await db.select().from(events).where(eq(events.type, CF_EVENT_TYPES.alert));
     expect(rows).toHaveLength(2);
+    expect(rows.some((r) => r.title === "Tampered alert")).toBe(false);
 
     const expiredEvent = rows.find((r) => r.title === "Expired notice");
     expect(expiredEvent?.acknowledgedAt).not.toBeNull();

@@ -8,7 +8,6 @@ import {
   socialAccounts,
   type EventLogEntry,
   type InsertEvent,
-  type IssueKind,
   type ProfileImageChange,
   type SocialAccount,
 } from "@shared/schema";
@@ -180,37 +179,27 @@ export async function recordProfileChangeEvents(
   if (image) notifySms("change", `instagram: ${username}`, "changed profile picture");
 }
 
-const ISSUE_EVENTS: Record<IssueKind, { title: string; verb: string; nextSteps: string }> = {
-  not_found: {
-    title: "Account not found",
-    verb: "could not be found",
-    nextSteps: nextStepsXml(
-      "Check whether the account was renamed, deactivated or banned",
-      "Rename, dismiss or delete it on /social-accounts/issues",
-    ),
-  },
-  private: {
-    title: "Account went private",
-    verb: "is private",
-    nextSteps: nextStepsXml("Follow the account and re-check, or dismiss it on /social-accounts/issues"),
-  },
-};
-
-/** A tracking job hit a wall that opened a new issue (not a repeat of an open one): raise a Warning. */
-export async function recordAccountIssueEvent(accountId: string, kind: IssueKind, job: { id: string; kind: string }): Promise<void> {
+/**
+ * A tracking job opened a new not_found issue (not a repeat of an open one):
+ * raise a Warning. Private accounts raise no event; they live on the Issues page.
+ */
+export async function recordAccountIssueEvent(accountId: string, job: { id: string; kind: string }): Promise<void> {
   const links = await accountLinks(db, accountId);
   if (!links) return;
   const { username, ...ids } = links;
-  const k = ISSUE_EVENTS[kind];
+  const verb = "could not be found";
   await db.insert(events).values({
     type: SOCIAL_EVENT_TYPES.accountIssue,
     category: "social",
     severity: "warning",
-    title: k.title,
-    subTitle: `@${username} ${k.verb}`,
-    nextSteps: k.nextSteps,
-    log: [logEntry("created", { data: { issueKind: kind, jobId: job.id, jobKind: job.kind } })],
+    title: "Account not found",
+    subTitle: `@${username} ${verb}`,
+    nextSteps: nextStepsXml(
+      "Check whether the account was renamed, deactivated or banned",
+      "Rename, dismiss or delete it on /social-accounts/issues",
+    ),
+    log: [logEntry("created", { data: { issueKind: "not_found", jobId: job.id, jobKind: job.kind } })],
     ...ids,
   });
-  notifySms("warning", `instagram: ${username}`, k.verb);
+  notifySms("warning", `instagram: ${username}`, verb);
 }

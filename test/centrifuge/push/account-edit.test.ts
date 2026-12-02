@@ -9,9 +9,10 @@ import { resetPushWorkerForTests } from "../../../server/centrifuge/push-worker"
 import { STATE_KEYS, setState } from "../../../server/centrifuge/state";
 import type { FakeCentrifuge } from "../../fake-centrifuge";
 import { insertAccount, resetDb } from "../../helpers/db";
-import { configureFor, startFakeAndConfigure } from "../../helpers/fake";
+import { configureFor, getClosedPortUrl, isolateEnv, startFakeAndConfigure } from "../../helpers/fake";
 
 describe("account edits", () => {
+  isolateEnv();
   let fake: FakeCentrifuge;
 
   beforeAll(async () => {
@@ -68,7 +69,7 @@ describe("account edits", () => {
 
   it("server down → unreachable", async () => {
     const acct = await onCentrifuge();
-    process.env.CENTRIFUGE_URL = "http://127.0.0.1:9";
+    process.env.CENTRIFUGE_URL = await getClosedPortUrl();
     resetCentrifugeConfigForTests();
     const out = await pushAccountEdit({ id: acct.id, existing: acct, fields: { nickname: "New" } });
     expect(out.kind).toBe("unreachable");

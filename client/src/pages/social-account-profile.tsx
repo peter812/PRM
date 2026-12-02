@@ -24,14 +24,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { queryKeys } from "@/lib/query-keys";
-import {
-  requestExtraction,
-  ExtensionUnavailableError,
-  EXTENSION_ID_SETTING,
-  EXTENSION_MAX_RECORDS_SETTING,
-  DEFAULT_MAX_RECORDS,
-  type ExtractAction,
-} from "@/lib/extension-bridge";
 import { getInitials, safeJsonParse } from "@/lib/utils";
 import { safeUrl } from "@/lib/safe-url";
 import { useMutation } from "@tanstack/react-query";
@@ -207,41 +199,6 @@ export default function SocialAccountProfile() {
   const { data: appSettings } = useQuery<Record<string, string | null>>({
     queryKey: ["/api/settings"],
   });
-
-  /**
-   * Hand an extraction to the Chrome extension. It opens the profile in a
-   * background tab, scrapes it, and posts the result to the Extension Imports
-   * page for review — none of which we wait on here.
-   */
-  const handleExtract = async (action: ExtractAction) => {
-    const username = account?.username;
-    if (!username) return;
-
-    const actionLabel = action === "graph" ? "followers & following" : action === "account" ? "account info" : action;
-
-    try {
-      await requestExtraction(
-        appSettings?.[EXTENSION_ID_SETTING] ?? "",
-        action,
-        username,
-        Number(appSettings?.[EXTENSION_MAX_RECORDS_SETTING]) || DEFAULT_MAX_RECORDS,
-      );
-      toast({
-        title: "Extraction Started",
-        description: actionLabel
-          ? `The extension is extracting ${actionLabel} for @${username}. The result will appear under Extension Imports.`
-          : `The extension is extracting @${username}. The result will appear under Extension Imports.`,
-      });
-    } catch (err) {
-      const unavailable = err instanceof ExtensionUnavailableError;
-      toast({
-        title: unavailable ? "Extension Unavailable" : "Extraction Refused",
-        description: (err as Error).message,
-        variant: "destructive",
-      });
-      if (unavailable) navigate("/settings/chrome-extension");
-    }
-  };
 
   /** Queue a PRM Stories check; it runs on the importer's next tracking run. */
   const queueTracking = useMutation({
@@ -1637,7 +1594,8 @@ export default function SocialAccountProfile() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => handleExtract("graph")}
+                    onClick={() => queueTracking.mutate("follows")}
+                    disabled={queueTracking.isPending}
                     data-testid="button-update-following"
                     className="gap-1.5"
                   >

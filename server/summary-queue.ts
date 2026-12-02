@@ -23,6 +23,7 @@ import {
 import { INTEREST_LEVELS, type InterestLevel } from "@shared/interest-level";
 import { fetchImageBuffer } from "./prm-s3";
 import { describeImage } from "./ai/describe";
+import { mapWithConcurrency } from "./utils/concurrency";
 import { extractBalancedJson } from "./json-extract";
 import { bannedActions } from "./banned-actions";
 import { syncEntityInBackground } from "./vector-universal";
@@ -727,23 +728,6 @@ async function extractBackendNotes(
   }
 }
 
-/** Runs `fn` over `items` with at most `limit` concurrent executions, preserving index order. */
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i], i);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
 
 /**
  * Stories get a single LLM run with the story prompt: every image goes to the scene (vision) model

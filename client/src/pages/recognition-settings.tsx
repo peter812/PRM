@@ -250,7 +250,7 @@ export default function RecognitionSettingsPage() {
               API URL &amp; Key
             </CardTitle>
             <CardDescription>
-              The base URL of your PRM-Compute server (e.g. <code className="text-xs bg-muted px-1 rounded">http://localhost:8000</code>),
+              The base URL of your PRM-Compute server (e.g. <code className="text-xs bg-muted px-1 rounded">http://localhost:8005</code>),
               and the setup code printed by PRM-Compute at startup to generate an API key.
             </CardDescription>
           </CardHeader>
@@ -260,7 +260,7 @@ export default function RecognitionSettingsPage() {
               <div className="flex gap-2">
                 <Input
                   id="api-url"
-                  placeholder="http://localhost:8000"
+                  placeholder="http://localhost:8005"
                   value={apiUrl}
                   onChange={(e) => setApiUrl(e.target.value)}
                   disabled={saveUrlMutation.isPending}

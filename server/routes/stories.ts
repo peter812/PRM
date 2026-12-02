@@ -22,6 +22,7 @@ import { generateDeterministicUuid } from "./social-media";
 import { queueMentioned } from "./tracking";
 import { DEFAULT_WINDOW, broadcastStoryRun, kickManualTrackingJobs, kickManualTrackingJobsAfterRun, normalizeStoriesServiceUrl, runForToken, storiesServiceHeaders, storiesServiceUrl, trackNow, triggerStoriesRun } from "../stories-scheduler";
 import { failUnfinishedJobs } from "../tracking";
+import { assertSafeServiceUrl } from "../utils/ssrf";
 import { enqueueAutoRecognition } from "../recognition";
 import { getImageDimensions } from "../profile-image";
 import { onPostAddedForSummary } from "../summary-queue";
@@ -866,6 +867,7 @@ export function registerStories(app: Express) {
       if (!importer) return;
       const apiUrl = storiesServiceUrl(importer);
       if (!apiUrl) return res.status(400).json({ ok: false, reason: "no_service_url" });
+      await assertSafeServiceUrl(apiUrl, "Stories service URL");
       const upstream = await fetch(`${apiUrl}/login`, { method: "POST", headers: storiesServiceHeaders(importer), redirect: "error", signal: AbortSignal.timeout(60_000) });
       const body = (await upstream.json().catch(() => ({}))) as { ok?: boolean; reason?: string };
       res.status(upstream.ok ? 200 : 409).json({ ok: Boolean(body.ok), reason: body.reason ?? null });
@@ -884,6 +886,7 @@ export function registerStories(app: Express) {
     try {
       const apiUrl = storiesServiceUrl(importer);
       if (apiUrl) {
+        await assertSafeServiceUrl(apiUrl, "Stories service URL");
         const upstream = await fetch(`${apiUrl}/whoami`, { method: "POST", headers: storiesServiceHeaders(importer), redirect: "error", signal: AbortSignal.timeout(5_000) });
         reachable = upstream.ok;
         const body = (await upstream.json().catch(() => ({}))) as { username?: unknown };

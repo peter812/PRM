@@ -13,7 +13,7 @@ import { STATE_KEYS, getState, setState } from "../../../server/centrifuge/state
 import { getStatus } from "../../../server/centrifuge/status";
 import type { FakeCentrifuge } from "../../fake-centrifuge";
 import { insertAccount, resetDb } from "../../helpers/db";
-import { configureFor, startFakeAndConfigure } from "../../helpers/fake";
+import { configureFor, getClosedPortUrl, startFakeAndConfigure } from "../../helpers/fake";
 
 /** A Centrifuge account as the fake serves it. Kept here: importing it from another test file would run that file's tests too. */
 function snapshot(id: string, username: string, platformUserId: string | null): AccountSnapshot {
@@ -162,8 +162,9 @@ describe("bootstrap CLI", () => {
     expect(r.stderr).toContain("Centrifuge is disabled");
   });
 
-  it("exits 1 when the handshake fails", () => {
-    const r = run({ CENTRIFUGE_ENABLED: "true", CENTRIFUGE_URL: "http://127.0.0.1:9" });
+  it("exits 1 when the handshake fails", async () => {
+    const closedUrl = await getClosedPortUrl();
+    const r = run({ CENTRIFUGE_ENABLED: "true", CENTRIFUGE_URL: closedUrl });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("handshake failed");
   });

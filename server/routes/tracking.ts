@@ -23,6 +23,7 @@ import { photos, socialAccountPosts, socialAccountPostTags, socialPostComments, 
 import { TRACKING_KINDS, type TrackingKind } from "@shared/interest-level";
 import { generateDeterministicUuid } from "./social-media";
 import { authedRun, requireRunToken, existingStoryPks, ingestStoryItem, runImageTaskGroup, storeStoryItem, storyMetaSchema, storyPostId, storyUpload, type Upload } from "./stories";
+import { runWithConcurrency } from "../utils/concurrency";
 import { optionalHttpUrlSchema } from "../url-validation";
 import { kickManualTrackingJobs, manualImporter, rateLimitedUntil } from "../stories-scheduler";
 import { applySnapshot, recordPostsCapture, type CaptureScope } from "../social-account-history";
@@ -378,18 +379,6 @@ async function getPhotoLocationsByHash(hashes: string[]): Promise<Map<string, st
   return map;
 }
 
-async function forEachWithConcurrency<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
-  let index = 0;
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (index < items.length) {
-        const current = items[index++];
-        await fn(current);
-      }
-    }),
-  );
-}
 
 export async function applyPost(
   ctx: { job: TrackingJob; account: SocialAccount },
@@ -860,7 +849,7 @@ export async function ingestScan(jobId: string): Promise<void> {
     if (posts) {
       const s: SectionState = (sections.posts = { status: posts.status, reason: posts.reason, error: posts.error });
       const counts: Record<string, unknown> = { mode: posts.mode, escalated: posts.escalated, stored: 0, updated: 0, duplicate: 0, banned: 0 };
-      await forEachWithConcurrency(posts.items, 4, async (raw) => {
+      await runWithConcurrency(posts.items, 4, async (raw) => {
         const parsed = scanPostItem.safeParse(raw);
         if (!parsed.success) {
           itemFailed("bad post item", parsed.error.message);
@@ -892,7 +881,7 @@ export async function ingestScan(jobId: string): Promise<void> {
       const s: SectionState = (sections.highlights = { status: highlights.status, reason: highlights.reason, error: highlights.error });
       const counts: Record<string, number> = {};
       const count = (outcome: string) => (counts[outcome] = (counts[outcome] ?? 0) + 1);
-      await forEachWithConcurrency(highlights.items, 4, async (raw) => {
+      await runWithConcurrency(highlights.items, 4, async (raw) => {
         const parsed = scanStoryItem.safeParse(raw);
         if (!parsed.success) {
           itemFailed("bad highlight story item", parsed.error.message);
@@ -906,7 +895,7 @@ export async function ingestScan(jobId: string): Promise<void> {
           itemFailed(`highlight story ${item.meta.storyPk}`, err);
         }
       });
-      await forEachWithConcurrency(highlights.sets, 4, async (raw) => {
+      await runWithConcurrency(highlights.sets, 4, async (raw) => {
         const parsed = scanSetItem.safeParse(raw);
         if (!parsed.success) {
           itemFailed("bad highlight set", parsed.error.message);

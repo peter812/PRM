@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 import { parseConnectionString } from "@centrifuge/protocol";
 
@@ -10,10 +11,104 @@ export interface CentrifugeConfig {
   pushIntervalMs: number; // default 5_000
 }
 
+/**
+ * SSRF guard opt-in: whether the Centrifuge URL may point at localhost / private / link-local addresses.
+ * CENTRIFUGE_ALLOW_PRIVATE_URL=true|false decides; unset, it is allowed everywhere except NODE_ENV=production
+ * (dev and the tests' http://127.0.0.1 fakes keep working; a production deploy that reaches Centrifuge over a
+ * private network sets CENTRIFUGE_ALLOW_PRIVATE_URL=true).
+ */
+export function allowPrivateCentrifugeUrl(): boolean {
+  if (process.env.CENTRIFUGE_ALLOW_PRIVATE_URL === "true") return true;
+  if (process.env.CENTRIFUGE_ALLOW_PRIVATE_URL === "false") return false;
+  return process.env.NODE_ENV !== "production";
+}
+
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.split("%")[0].toLowerCase();
+  const kind = isIP(clean);
+  if (kind === 4) {
+    const parts = clean.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b, c] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (kind === 6) {
+    if (clean === "::" || clean === "::1") return true;
+    if (clean.startsWith("::ffff:")) {
+      const rest = clean.slice("::ffff:".length);
+      if (isIP(rest) === 4) return isPrivateOrReservedIp(rest);
+      const hexParts = rest.split(":");
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+          return isPrivateOrReservedIp(ipv4);
+        }
+      }
+    }
+    const firstHextet = parseInt(clean.split(":")[0] || "0", 16);
+    if (clean.startsWith("fc") || clean.startsWith("fd") || (firstHextet >= 0xfc00 && firstHextet <= 0xfdff)) return true;
+    if (firstHextet >= 0xfe80 && firstHextet <= 0xfebf) return true;
+    if (firstHextet >= 0xff00) return true;
+    return false;
+  }
+  return false;
+}
+
+export function validateCentrifugeUrlError(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return "CENTRIFUGE_URL must be a valid URL";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "CENTRIFUGE_URL must use http: or https:";
+  }
+  if (parsed.username || parsed.password) {
+    return "CENTRIFUGE_URL must not contain credentials";
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) {
+    return "CENTRIFUGE_URL must have a valid hostname";
+  }
+  if (!allowPrivateCentrifugeUrl()) {
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return "CENTRIFUGE_URL must not point to a local/private host (set CENTRIFUGE_ALLOW_PRIVATE_URL=true to allow)";
+    }
+    if (isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
+      return "CENTRIFUGE_URL must not point to a private, loopback, or link-local IP (set CENTRIFUGE_ALLOW_PRIVATE_URL=true to allow)";
+    }
+  }
+  return null;
+}
+
 const positiveIntSchema = z.coerce.number().int().positive();
 
 const enabledFieldsSchema = z.object({
-  url: z.string().url("CENTRIFUGE_URL must be a valid URL"),
+  url: z
+    .string()
+    .url("CENTRIFUGE_URL must be a valid URL")
+    .superRefine((val, ctx) => {
+      const err = validateCentrifugeUrlError(val);
+      if (err) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+      }
+    }),
   instanceUuid: z.string().uuid("CENTRIFUGE_INSTANCE_UUID must be a valid UUID"),
   privateKey: z
     .string()

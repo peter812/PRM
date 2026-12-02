@@ -11,7 +11,7 @@ import { STATE_KEYS, getState, setState } from "../../../server/centrifuge/state
 import { recordAccountProfileChanges } from "../../../server/social-account-history";
 import type { FakeCentrifuge } from "../../fake-centrifuge";
 import { insertAccount, resetDb } from "../../helpers/db";
-import { configureFor, startFakeAndConfigure } from "../../helpers/fake";
+import { configureFor, getClosedPortUrl, isolateEnv, startFakeAndConfigure } from "../../helpers/fake";
 
 /** A snapshot the fake can return from GET /v1/accounts/:id. */
 export function snapshot(id: string, headHash: string | null): AccountSnapshot {
@@ -56,6 +56,7 @@ function commitPosts(fake: FakeCentrifuge) {
 }
 
 describe("push worker", () => {
+  isolateEnv();
   let fake: FakeCentrifuge;
 
   beforeAll(async () => {
@@ -153,7 +154,7 @@ describe("push worker", () => {
 
   it("server down → pending, back-off grows, failure noted; back up → sent", async () => {
     await threeCommits();
-    process.env.CENTRIFUGE_URL = "http://127.0.0.1:9";
+    process.env.CENTRIFUGE_URL = await getClosedPortUrl();
     resetCentrifugeConfigForTests();
 
     await pushNow();

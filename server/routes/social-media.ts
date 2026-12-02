@@ -7,6 +7,7 @@ import { interactions, relationshipTypes, interactionTypes, people, socialNetwor
 import crypto from "crypto";
 import { z } from "zod";
 import { isSafeHttpUrl, sanitizeHttpUrl } from "../url-validation";
+import { assertSafeServiceUrl } from "../utils/ssrf";
 import { eq, ne, sql, isNotNull, isNull, and, inArray, notInArray, desc, or } from "drizzle-orm";
 import { accountTypeSlugSchema, matchAccountTypeByName } from "@centrifuge/protocol";
 import { slugToTypeId, typeIdToSlug } from "../centrifuge/fields-map";
@@ -73,6 +74,14 @@ import { escapeXml, arrayToXml, parseXmlTag, parseAllTags, parseXmlArray, unesca
 import { parseExportZipName } from "../instagram-dm-import";
 import { onPostAddedForSummary } from "../summary-queue";
 import { getPostSlideAnalysis } from "../face-review";
+
+function sanitizeXmlImageUrl(url: string | null | undefined): string | null {
+  if (url === null || url === undefined) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/api/") && !trimmed.startsWith("//")) return trimmed;
+  return sanitizeHttpUrl(trimmed);
+}
 
 
 const INSTAGRAM_TYPE_ID = "00000000-0000-0000-0001-000000000001";
@@ -486,7 +495,7 @@ export function registerRoutes(app: Express) {
               nickname: nickname || null,
               bio: bio || null,
               accountUrl: sanitizeHttpUrl(accountUrl),
-              imageUrl: imageUrl || null,
+              imageUrl: sanitizeXmlImageUrl(imageUrl),
             });
             socialAccountIdMap.set(id, id);
             allSocialAccounts.push(created);
@@ -524,8 +533,8 @@ export function registerRoutes(app: Express) {
               nickname: pvNickname || null,
               bio: pvBio || null,
               accountUrl: sanitizeHttpUrl(pvAccountUrl),
-              imageUrl: pvImageUrl || null,
-              externalImageUrl: pvExternalImageUrl || null,
+              imageUrl: sanitizeXmlImageUrl(pvImageUrl),
+              externalImageUrl: sanitizeHttpUrl(pvExternalImageUrl),
             });
             importedCounts.profileVersions++;
           } catch (error) {
@@ -1522,7 +1531,14 @@ export function registerRoutes(app: Express) {
         const lastName = unmatchedPerson.lastName.toLowerCase();
   
         const [unownedAccounts, accountTypes] = await Promise.all([
-          db.select().from(socialAccounts).where(isNull(socialAccounts.ownerUuid)),
+          db
+            .select()
+            .from(socialAccounts)
+            .where(and(
+              isNull(socialAccounts.ownerUuid),
+              isNull(socialAccounts.mergedInto),
+              isNull(socialAccounts.bannedAt),
+            )),
           storage.getAllSocialAccountTypes(),
         ]);
   
@@ -2325,13 +2341,6 @@ export function registerRoutes(app: Express) {
       }
     });
 
-    const blockedMetadataHosts = new Set([
-      "169.254.169.254",
-      "metadata.google.internal",
-      "fd00:ec2::254",
-      "::ffff:a9fe:a9fe",
-    ]);
-
     app.post("/api/image-storage/prm-s3/test", requireAuth, async (req, res) => {
       try {
         const body = req.body;
@@ -2356,14 +2365,8 @@ export function registerRoutes(app: Express) {
         }
 
         const endpointUrl = normalizeEndpointUrl(endpoint, "http");
-        const parsedEndpoint = new URL(endpointUrl);
-        if (parsedEndpoint.protocol !== "http:" && parsedEndpoint.protocol !== "https:") {
-          return res.status(400).json({ ok: false, message: "PRM-S3 endpoint must use http or https." });
-        }
-        const normalizedHost = parsedEndpoint.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-        if (blockedMetadataHosts.has(normalizedHost)) {
-          return res.status(400).json({ ok: false, message: "PRM-S3 endpoint host is not allowed." });
-        }
+        const parsedEndpoint = await assertSafeServiceUrl(endpointUrl, "PRM-S3 endpoint").catch((err: Error) => err);
+        if (parsedEndpoint instanceof Error) return res.status(400).json({ ok: false, message: parsedEndpoint.message });
 
         const normalizedBodyEndpoint = rawBodyEndpoint
           ? `${parsedEndpoint.origin}${parsedEndpoint.pathname.replace(/\/+$/, "")}`

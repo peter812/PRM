@@ -296,7 +296,7 @@ export function AppSidebar() {
                                 >
                                   <Link
                                     href={sub.url}
-                                    data-testid={`link-${sub.title.toLowerCase().replace(/\\s+/g, "-")}`}
+                                    data-testid={`link-${sub.title.toLowerCase().replace(/\s+/g, "-")}`}
                                   >
                                     <sub.icon className="h-4 w-4" />
                                     <span>{sub.title}</span>

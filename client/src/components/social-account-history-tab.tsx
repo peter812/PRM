@@ -75,7 +75,7 @@ function describeEntry(entry: SocialAccountHistoryEntry): Part[] {
   const n = (value: number) => value.toLocaleString();
 
   if (entry.entryKind === "baseline") {
-    // Synthetic, written by the migration: state as it stood, not a move.
+    // The migration's synthetic row, or the Centrifuge create commit: state as it stood, not a move.
     parts.push({ text: "starting point", tone: "neutral" });
     if (entry.followersAfter > 0) parts.push({ text: `${n(entry.followersAfter)} followers`, tone: "neutral" });
     if (entry.followingAfter > 0) parts.push({ text: `${n(entry.followingAfter)} following`, tone: "neutral" });
@@ -475,6 +475,7 @@ function DirectEntry({ entry, onOpen }: { entry: SocialAccountHistoryEntry; onOp
               <span className="text-muted-foreground text-xs">→</span>
             </div>
           )}
+          <BlameChip entry={entry} />
           <Badge variant="secondary" className="text-[10px]">{entry.changeSource}</Badge>
           <Button
             variant="ghost"
@@ -494,6 +495,22 @@ function DirectEntry({ entry, onOpen }: { entry: SocialAccountHistoryEntry; onOp
       </div>
       {expanded && <CommitList entryId={entry.id} />}
     </Card>
+  );
+}
+
+/** Who made the change: "self" for this PRM, else the other PRM's current Centrifuge nickname. */
+function BlameChip({ entry }: { entry: SocialAccountHistoryEntry }) {
+  const self = entry.origin !== "remote";
+  const label = self ? "self" : entry.authorNickname ?? entry.authorInstance?.slice(0, 8) ?? "another PRM";
+  return (
+    <Badge
+      variant={self ? "outline" : "default"}
+      className="text-[10px]"
+      title={self ? "Made on this PRM" : `Made on ${label}${entry.authorInstance ? ` (${entry.authorInstance})` : ""}`}
+      data-testid={`chip-history-blame-${entry.id}`}
+    >
+      {label}
+    </Badge>
   );
 }
 

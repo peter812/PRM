@@ -16,7 +16,8 @@ export type HistoryCommit = {
   link: string | null;
 };
 
-type AnyOp = { op: string; field: string; to?: unknown; ids?: unknown[]; rows?: unknown[] };
+// A `checked` op has a scope and no field.
+type AnyOp = { op: string; field?: string; scope?: string; to?: unknown; ids?: unknown[]; rows?: unknown[] };
 
 const n = (v: number) => v.toLocaleString();
 
@@ -33,7 +34,7 @@ function followSummary(ops: AnyOp[]): { title: string; summary: string } {
 }
 
 function fieldList(ops: AnyOp[]): string | null {
-  const fields = [...new Set(ops.map((o) => o.field.replace(/_/g, " ")))];
+  const fields = [...new Set(ops.flatMap((o) => (o.field ? [o.field.replace(/_/g, " ")] : [])))];
   return fields.length ? fields.join(", ") : null;
 }
 
@@ -62,9 +63,13 @@ function describe(
         const stub = ops.some((o) => o.field === "is_stub" && o.to === true);
         return { title: stub ? "Stub account created" : "Account created", summary: null, link: null };
       }
-      if (ops.length > 0 && ops.every((o) => o.op === "media")) return { title: "Profile image changed", summary: null, link: null };
-      if (ops.length > 0 && ops.every((o) => o.field === "sent_notes")) {
-        return { title: "Notes updated", summary: `${n(ops[0].rows?.length ?? 0)} notes`, link: null };
+      const changes = ops.filter((o) => o.op !== "checked");
+      if (changes.length === 0) {
+        return { title: "Checked, nothing new", summary: ops.map((o) => o.scope).join(", ") || null, link: null };
+      }
+      if (changes.every((o) => o.op === "media")) return { title: "Profile image changed", summary: null, link: null };
+      if (changes.every((o) => o.field === "sent_notes")) {
+        return { title: "Notes updated", summary: `${n(changes[0].rows?.length ?? 0)} notes`, link: null };
       }
       return { title: "Profile updated", summary: fieldList(ops), link: null };
     }

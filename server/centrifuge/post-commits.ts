@@ -19,7 +19,7 @@ import { fetchImageBuffer, getRecentUploadedRef, isStoredImageUrl, keyFromLocati
 import { getImageDimensions, tierOf } from "../profile-image";
 import { ensureAccountCreated, ensureStubsCreated } from "./account-commits";
 import { isBannedImport } from "./bans-guard";
-import type { StoredDraft } from "./commit-builder";
+import { commitSource, type StoredDraft } from "./commit-builder";
 import { centrifugeEnabled } from "./config";
 import type { DbExec } from "./db-exec";
 import { POST_FIELDS } from "./fields-map";
@@ -36,7 +36,6 @@ import {
   type PostMedia,
   type PostState,
 } from "./post-builder";
-import { isRateLimited } from "./rate-wait";
 import { mayPushAccount } from "./share";
 
 /** The protocol caps a commit at 5000 ops. */
@@ -48,18 +47,6 @@ function chunks<T>(items: T[], size = CHUNK): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
-}
-
-/** The same mapping social-account-history uses: PRM-only sources become the protocol's names. */
-export function commitSource(source: string): string {
-  switch (source) {
-    case "csv-import":
-      return "xml-import";
-    case "image-pipeline":
-      return "prm-compute";
-    default:
-      return source;
-  }
 }
 
 function logFailure(what: string, err: unknown): void {
@@ -98,6 +85,15 @@ async function hasQueuedCreate(tx: DbExec, entityType: "post" | "highlight", loc
     )
     .limit(1);
   return !!row;
+}
+
+async function isInstagramAccount(tx: DbExec, accountId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ typeId: socialAccounts.typeId })
+    .from(socialAccounts)
+    .where(eq(socialAccounts.id, accountId))
+    .limit(1);
+  return row?.typeId === INSTAGRAM_TYPE_ID;
 }
 
 async function loadPostRow(tx: DbExec, postId: string): Promise<SocialAccountPost | null> {
@@ -343,6 +339,12 @@ export async function enqueuePostChanges(
   if (!(await ensureAccountCreated(tx, row.socialAccountId, p.source, p.observedAt))) return;
 
   const uploads = p.media ?? [];
+  // DECISION: Centrifuge rejects an Instagram post create with no slides (a blank post on every
+  // instance). Hold it back instead: the slide sweep sends it whole once its slides upload.
+  if (isCreate && uploads.length === 0 && (await isInstagramAccount(tx, row.socialAccountId))) {
+    console.log(`[Centrifuge] post ${row.id} held back: no slides uploaded yet`);
+    return;
+  }
   if (uploads.length) {
     const shas = [...(row.mediaSha256s ?? [])];
     for (const m of uploads) {
@@ -683,8 +685,6 @@ export async function uploadMissingSlides(
       if (m) media.push(m);
       else failed++;
     } catch (err) {
-      // Rate-limited: let the caller wait and redo the post, rather than count the slide as lost.
-      if (isRateLimited(err)) throw err;
       failed++;
       logFailure(`resend of slide ${s.index} of post ${row.id} failed`, err);
     }

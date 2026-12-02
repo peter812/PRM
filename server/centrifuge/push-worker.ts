@@ -1,5 +1,5 @@
 // Sends queued commits to Centrifuge (PLAN §7.1) and pushes edits straight through (§7.2).
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import {
   accountSnapshotSchema,
@@ -58,13 +58,15 @@ export function pushBackoffMs(): number {
 /** Bumped by stopPushWorker so a cycle still in flight does not schedule the next one. */
 let generation = 0;
 
-/** Stops the timer (settings page save, remove, or turn off). A cycle in flight finishes but does not reschedule. */
-export function stopPushWorker(): void {
+/** Stops the timer (settings page save, remove, or turn off). Returns a promise that resolves once any in-flight cycle finishes. */
+export function stopPushWorker(): Promise<void> {
   generation += 1;
   if (timer) clearTimeout(timer);
   timer = null;
+  const inFlight = running;
   running = null;
   backoffMs = 0;
+  return inFlight ? inFlight.then(() => undefined, () => undefined) : Promise.resolve();
 }
 
 export const resetPushWorkerForTests = stopPushWorker;
@@ -92,14 +94,17 @@ export function startPushWorker(): void {
 /** Runs cycles until the outbox has nothing more to send right now. Never runs two at once. */
 export function pushNow(): Promise<PushStats> {
   if (running) return running;
+  const gen = generation;
   running = (async () => {
     const stats: PushStats = { sent: 0, rejected: 0 };
     try {
-      while (await cycle(stats)) {
+      while (gen === generation && (await cycle(stats, gen))) {
         /* another cycle straight away (after an `exists` break, or a full batch) */
       }
     } finally {
-      running = null;
+      if (gen === generation) {
+        running = null;
+      }
     }
     return stats;
   })();
@@ -164,6 +169,51 @@ async function storedHead(entityType: string, localId: string, exec: DbExec = db
     return r?.h ?? null;
   }
   return null;
+}
+
+/**
+ * Centrifuge ids and stored heads for a whole batch, one query per table instead of two per row.
+ * Keys are `${table}:${localId}` with table social_account | post | highlight.
+ */
+async function loadBatchEntities(drafts: StoredDraft[]): Promise<Map<string, { cfId: string | null; head: string | null }>> {
+  const byTable = { social_account: new Set<string>(), post: new Set<string>(), highlight: new Set<string>() };
+  for (const d of drafts) {
+    if (d.entityType === "social_account" || d.entityType === "follow_batch") byTable.social_account.add(d.localEntityId);
+    else if (d.entityType === "post") byTable.post.add(d.localEntityId);
+    else if (d.entityType === "highlight") byTable.highlight.add(d.localEntityId);
+  }
+  const out = new Map<string, { cfId: string | null; head: string | null }>();
+  const put = (table: string, rows: { id: string; cfId: string | null; head: string | null }[]) => {
+    for (const r of rows) out.set(`${table}:${r.id}`, { cfId: r.cfId, head: r.head });
+  };
+  if (byTable.social_account.size > 0) {
+    put(
+      "social_account",
+      await db
+        .select({ id: socialAccounts.id, cfId: socialAccounts.centrifugeId, head: socialAccounts.headCommitHash })
+        .from(socialAccounts)
+        .where(inArray(socialAccounts.id, [...byTable.social_account])),
+    );
+  }
+  if (byTable.post.size > 0) {
+    put(
+      "post",
+      await db
+        .select({ id: socialAccountPosts.id, cfId: socialAccountPosts.centrifugeId, head: socialAccountPosts.headCommitHash })
+        .from(socialAccountPosts)
+        .where(inArray(socialAccountPosts.id, [...byTable.post])),
+    );
+  }
+  if (byTable.highlight.size > 0) {
+    put(
+      "highlight",
+      await db
+        .select({ id: instagramHighlights.id, cfId: instagramHighlights.centrifugeId, head: instagramHighlights.headCommitHash })
+        .from(instagramHighlights)
+        .where(inArray(instagramHighlights.id, [...byTable.highlight])),
+    );
+  }
+  return out;
 }
 
 /** Strips PRM bookkeeping and fills the fields the server needs. */
@@ -281,8 +331,8 @@ async function adoptExisting(draft: StoredDraft, existingId: string): Promise<vo
 /**
  * One cycle. Returns true when another cycle should run straight away.
  */
-async function cycle(stats: PushStats): Promise<boolean> {
-  if (!centrifugeEnabled()) return false;
+async function cycle(stats: PushStats, gen: number): Promise<boolean> {
+  if (!centrifugeEnabled() || gen !== generation) return false;
   if (!(await getState(STATE_KEYS.shareMode))) {
     try {
       await getHandshake(true);
@@ -309,24 +359,44 @@ async function cycle(stats: PushStats): Promise<boolean> {
   }
 
   // Build every commit first. Hashes chain within the batch per entity.
+  const drafts = rows.map((row) => row.commit as StoredDraft);
+  const entities = await loadBatchEntities(drafts);
   const heads = new Map<string, string | null>();
+  /** Per row: index of the earlier row in this batch whose hash it was chained onto, or -1. */
+  const chainedOnto: number[] = [];
+  const lastIndex = new Map<string, number>();
   const commits: Commit[] = [];
-  for (const row of rows) {
-    const draft = row.commit as StoredDraft;
-    const entityId = await cfEntityId(draft);
+  for (let i = 0; i < drafts.length; i++) {
+    const draft = drafts[i];
     const key = `${draft.entityType === "follow_batch" ? "social_account" : draft.entityType}:${draft.localEntityId}`;
+    const known = entities.get(key);
+    const entityId =
+      draft.entityType === "social_account" || draft.entityType === "follow_batch" || draft.entityType === "post" || draft.entityType === "highlight"
+        ? (known?.cfId ?? draft.localEntityId)
+        : await cfEntityId(draft);
     let parent: string | null;
+    chainedOnto.push(-1);
     if (draft.isCreate) {
       parent = null;
+    } else if (draft.entityType === "follow_batch") {
+      // Centrifuge keeps follow lists on their own chain and takes them with no parent (B10); one that names
+      // the account's head is rejected, since that chain has no head. It still waits on the account's
+      // earlier commit in this batch, which may be its create.
+      parent = null;
+      chainedOnto[i] = lastIndex.get(key) ?? -1;
     } else if (heads.has(key)) {
       parent = heads.get(key) ?? null;
+      chainedOnto[i] = lastIndex.get(key) ?? -1;
     } else {
-      parent = await storedHead(draft.entityType, draft.localEntityId);
+      parent = known?.head ?? null;
     }
     const commit = sign(toUnsigned(draft, entityId, parent));
     commits.push(commit);
     // follow_batch and analysis are observations the server keeps off the entity's chain.
-    if (draft.entityType !== "follow_batch" && draft.entityType !== "analysis") heads.set(key, commit.hash);
+    if (draft.entityType !== "follow_batch" && draft.entityType !== "analysis") {
+      heads.set(key, commit.hash);
+      lastIndex.set(key, i);
+    }
   }
 
   let results: PushResult[];
@@ -338,10 +408,18 @@ async function cycle(stats: PushStats): Promise<boolean> {
   }
 
   let again = rows.length === PUSH_BATCH;
+  /** Rows the server took onto the chain (accepted or duplicate); later rows chained onto any other row wait. */
+  const landed = new Set<number>();
   for (let i = 0; i < rows.length && i < results.length; i++) {
     const row = rows[i];
     const draft = row.commit as StoredDraft;
     const result = results[i];
+    if (result.status === "accepted" || result.status === "duplicate") landed.add(i);
+    else if (chainedOnto[i] >= 0 && !landed.has(chainedOnto[i])) {
+      // Signed onto an earlier commit in this batch that didn't land: its rejection is not this row's fault.
+      // Leave it pending with its attempts untouched; next cycle rebuilds it on the real head.
+      continue;
+    }
     const sent = { status: "sent", result: result as unknown, sentAt: new Date(), lastError: null };
     if (result.status === "accepted" || result.status === "duplicate" || result.status === "redirected" || result.status === "exists") stats.sent += 1;
 
@@ -365,20 +443,21 @@ async function cycle(stats: PushStats): Promise<boolean> {
       await markRow(db, row.id, { status: "conflict", result: result as unknown, lastError: "conflict" });
       stats.rejected += 1;
     } else {
-      const attempts = row.attempts + 1;
+      let attempts = row.attempts + 1;
       const lastError = `${result.code}: ${result.message}`;
       pushLog(`rejected outbox row ${row.id} (${draft.entityType} ${draft.localEntityId}): ${lastError}`);
       let retry = false;
-      if (result.code === "unknown_parent" && attempts < MAX_UNKNOWN_PARENT_ATTEMPTS) {
+      if (result.code === "unknown_parent") {
         if (draft.entityType === "social_account") {
           try {
-            await refreshAccountHead(draft.localEntityId, commits[i].entityId);
-            retry = true;
+            // The head had moved on: retry on the new one without spending an attempt.
+            if ((await refreshAccountHead(draft.localEntityId, commits[i].entityId)) !== commits[i].parentHash) attempts = row.attempts;
+            retry = attempts < MAX_UNKNOWN_PARENT_ATTEMPTS;
           } catch (err) {
             pushLog(`head refresh failed for ${draft.localEntityId}: ${errMessage(err)}`);
           }
         } else {
-          retry = true;
+          retry = attempts < MAX_UNKNOWN_PARENT_ATTEMPTS;
         }
       }
       await markRow(db, row.id, {

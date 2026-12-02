@@ -22,7 +22,7 @@ import {
   type AiTask,
 } from "../ai/provider";
 import { describeImage } from "../ai/describe";
-import { postJson } from "../ai/http";
+import { assertSafeServiceUrl, postJson } from "../ai/http";
 import { getComputeConnection } from "../recognition";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -81,6 +81,14 @@ async function providerUsages(id: string): Promise<string[]> {
   return usages;
 }
 
+async function validateBaseUrl(baseUrl: string): Promise<void> {
+  try {
+    await assertSafeServiceUrl(baseUrl, "Base URL");
+  } catch (err: any) {
+    throw new AiConfigError(err?.message ?? String(err));
+  }
+}
+
 function sendError(res: import("express").Response, error: any) {
   if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join("; ") });
   res.status(error instanceof AiConfigError ? 400 : 500).json({ error: error?.message ?? String(error) });
@@ -100,6 +108,7 @@ export function registerRoutes(app: Express): void {
   app.post("/api/ai/providers", async (req, res) => {
     try {
       const body = providerFields.parse(req.body);
+      await validateBaseUrl(body.baseUrl);
       const isFirst = (await listProviders()).length === 0;
       const [row] = await db.insert(aiProviders).values({
         ...body,
@@ -118,6 +127,7 @@ export function registerRoutes(app: Express): void {
       const existing = await getProvider(req.params.id);
       if (!existing) return res.status(404).json({ error: "Provider not found" });
       const body = providerFields.partial().parse(req.body);
+      if (body.baseUrl) await validateBaseUrl(body.baseUrl);
       const { isDefault, secret, ...rest } = body;
       if (body.baseUrl && !sameBaseUrl(body.baseUrl, existing.baseUrl) && existing.secret && !secret && body.authType !== "none") {
         return res.status(400).json({ error: "Re-enter the secret when changing the base URL." });
@@ -167,6 +177,7 @@ export function registerRoutes(app: Express): void {
       }
       const candidate = { ...saved, ...body, secret: body.secret || saved?.secret || "", name: body.name || saved?.name || "Provider" } as AiProvider;
       if (!candidate.baseUrl || !candidate.kind) return res.status(400).json({ error: "kind and baseUrl are required" });
+      await validateBaseUrl(candidate.baseUrl);
       res.json(await testProvider(candidate));
     } catch (error) {
       sendError(res, error);

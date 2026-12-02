@@ -1,7 +1,15 @@
+import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import { Agent } from "undici";
 import { z } from "zod";
 import { errorBodySchema } from "@centrifuge/protocol";
 import { signRequest } from "@centrifuge/protocol/node";
-import { getCentrifugeConfig, type CentrifugeConfig } from "./config";
+import {
+  allowPrivateCentrifugeUrl,
+  getCentrifugeConfig,
+  isPrivateOrReservedIp,
+  validateCentrifugeUrlError,
+  type CentrifugeConfig,
+} from "./config";
 
 export class CentrifugeHttpError extends Error {
   constructor(
@@ -19,6 +27,44 @@ export class CentrifugeUnreachableError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = "CentrifugeUnreachableError";
+  }
+}
+
+/** The SSRF guard refused the endpoint URL. Its message is ours (no upstream text), safe to show. */
+export class CentrifugeUrlBlockedError extends CentrifugeUnreachableError {}
+
+/**
+ * SSRF guard, checked where the socket connects (so DNS rebinding can't slip past an earlier check): no private /
+ * loopback / link-local address unless allowPrivateCentrifugeUrl(). IP literals skip lookup; the URL check covers those.
+ */
+const cfDispatcher = new Agent({
+  connect: {
+    lookup(hostname, options, cb) {
+      dnsLookup(hostname, { ...options, all: true }, (err, addrs) => {
+        if (err) return cb(err, "", 0);
+        if (!allowPrivateCentrifugeUrl() && (addrs.length === 0 || addrs.some((a) => isPrivateOrReservedIp(a.address)))) {
+          return cb(new CentrifugeUrlBlockedError("Centrifuge URL resolved to a disallowed private/loopback/link-local IP"), "", 0);
+        }
+        if (options.all) (cb as unknown as (e: null, a: LookupAddress[]) => void)(null, addrs);
+        else cb(null, addrs[0].address, addrs[0].family);
+      });
+    },
+  },
+});
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/**
+ * fetch through the SSRF guard, no redirects. The URL check (http(s), no credentials, no private host name or IP
+ * literal unless allowed) and a refused address throw CentrifugeUrlBlockedError; other failures throw `fail(err)`.
+ */
+export async function guardedFetch(url: string, init: RequestInit, fail: (err: unknown) => Error): Promise<Response> {
+  const blocked = validateCentrifugeUrlError(url);
+  if (blocked) throw new CentrifugeUrlBlockedError(blocked);
+  try {
+    return await fetch(url, { ...init, redirect: "error", dispatcher: cfDispatcher } as RequestInit);
+  } catch (err) {
+    throw err instanceof Error && err.cause instanceof CentrifugeUrlBlockedError ? err.cause : fail(err);
   }
 }
 
@@ -83,21 +129,11 @@ export async function cfRequest<T>(
     headers["Content-Type"] = "application/json";
   }
 
-  const timeoutMs = opts.timeoutMs ?? 30_000;
-  let res: Response;
-  try {
-    res = await fetch(`${cfg.url}${pathWithQuery}`, {
-      method,
-      headers,
-      body: bodyBytes,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new CentrifugeUnreachableError(`Centrifuge request failed (${method} ${pathWithQuery}): ${msg}`, {
-      cause: err,
-    });
-  }
+  const res = await guardedFetch(
+    `${cfg.url}${pathWithQuery}`,
+    { method, headers, body: bodyBytes, signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) },
+    (err) => new CentrifugeUnreachableError(`Centrifuge request failed (${method} ${pathWithQuery}): ${errText(err)}`, { cause: err }),
+  );
 
   const rawText = await res.text();
   if (!res.ok) {
@@ -113,7 +149,7 @@ export async function cfRequest<T>(
         details = parsedErr.data.error.details;
       }
     } catch {
-      if (rawText) message = rawText;
+      // Do not reflect raw non-JSON upstream error bodies
     }
     throw new CentrifugeHttpError(res.status, code, message, details);
   }
@@ -137,17 +173,9 @@ export async function cfOpenEventStream(signal: AbortSignal): Promise<Response> 
     privateKey: cfg.privateKey,
   });
 
-  try {
-    return await fetch(`${cfg.url}${pathWithQuery}`, {
-      method: "GET",
-      headers: {
-        ...headers,
-        Accept: "text/event-stream",
-      },
-      signal,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new CentrifugeUnreachableError(`Centrifuge SSE stream failed: ${msg}`, { cause: err });
-  }
+  return guardedFetch(
+    `${cfg.url}${pathWithQuery}`,
+    { method: "GET", headers: { ...headers, Accept: "text/event-stream" }, signal },
+    (err) => new CentrifugeUnreachableError(`Centrifuge SSE stream failed: ${errText(err)}`, { cause: err }),
+  );
 }

@@ -364,11 +364,15 @@ const rectOf = (el: Element): Rect => {
 function useHoldToExpand(box: React.RefObject<HTMLDivElement>, src: string | undefined) {
   const [shown, setShown] = useState<{ from: Rect; open: boolean } | null>(null);
   const timer = useRef<number>();
+  const openTimer = useRef<number>();
+  const closeTimer = useRef<number>();
   const start = useRef<{ x: number; y: number } | null>(null);
   const held = useRef(false);
 
   const cancel = () => {
     window.clearTimeout(timer.current);
+    window.clearTimeout(openTimer.current);
+    window.clearTimeout(closeTimer.current);
     start.current = null;
   };
   const release = () => {
@@ -378,7 +382,7 @@ function useHoldToExpand(box: React.RefObject<HTMLDivElement>, src: string | und
     // Shrink back to wherever the photo is now (the page may have scrolled), then unmount.
     const img = box.current?.querySelector("img");
     setShown((s) => s && { from: img ? rectOf(img) : s.from, open: false });
-    window.setTimeout(() => setShown(null), EXPAND_MS);
+    closeTimer.current = window.setTimeout(() => setShown(null), EXPAND_MS);
   };
 
   // Release can happen anywhere once the overlay covers the card.
@@ -391,7 +395,11 @@ function useHoldToExpand(box: React.RefObject<HTMLDivElement>, src: string | und
       window.removeEventListener("pointercancel", release);
     };
   }, [shown?.open]);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(timer.current);
+    window.clearTimeout(openTimer.current);
+    window.clearTimeout(closeTimer.current);
+  }, []);
 
   const handlers = {
     onPointerDown: (e: React.PointerEvent) => {
@@ -403,7 +411,7 @@ function useHoldToExpand(box: React.RefObject<HTMLDivElement>, src: string | und
         held.current = true;
         setShown({ from: rectOf(img), open: false });
         // Once the overlay has painted at the photo's rect, transition it to the full window.
-        window.setTimeout(() => setShown((s) => s && { ...s, open: true }), 20);
+        openTimer.current = window.setTimeout(() => setShown((s) => s && { ...s, open: true }), 20);
       }, HOLD_MS);
     },
     onPointerMove: (e: React.PointerEvent) => {

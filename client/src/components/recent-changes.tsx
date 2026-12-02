@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 
 /** Newest first. */
 const CHANGES = [
+  "The Update button on a social account's Follow tab now asks PRM-stories to refresh follows instead of the Chrome extension",
   "Setup PRM-stories stays in the menu while its scans run, until you complete setup",
   "The Background Tasks panel now opens only when you click its icon",
   "Paginated the Events page (50 per page, with a total count)",

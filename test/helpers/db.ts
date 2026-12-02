@@ -36,7 +36,7 @@ function nextSeq(): number {
   return seq;
 }
 
-export async function insertAccount(p: Partial<InsertSocialAccount> = {}): Promise<SocialAccount> {
+export async function insertAccount(p: Partial<InsertSocialAccount> & { id?: string } = {}): Promise<SocialAccount> {
   const n = nextSeq();
   const [row] = await db
     .insert(socialAccounts)

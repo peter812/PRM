@@ -68,7 +68,7 @@ export function StageServices() {
 
   useEffect(() => {
     if (computeSettings) {
-      setComputeUrl(computeSettings.apiUrl || "http://localhost:8001");
+      setComputeUrl(computeSettings.apiUrl || "http://localhost:8005");
     }
   }, [computeSettings]);
 
@@ -94,7 +94,7 @@ export function StageServices() {
 
   const saveComputeMutation = useMutation({
     mutationFn: async () => {
-      const body: Record<string, string> = { apiUrl: computeUrl || "http://localhost:8001" };
+      const body: Record<string, string> = { apiUrl: computeUrl || "http://localhost:8005" };
       if (computeSetupCode.trim()) body.setupCode = computeSetupCode.trim();
       const res = await apiRequest("POST", "/api/prm-compute/settings", body);
       return res.json();
@@ -287,7 +287,7 @@ export function StageServices() {
                 <Input
                   id="compute-url"
                   className="h-8 text-xs"
-                  placeholder="http://localhost:8001"
+                  placeholder="http://localhost:8005"
                   value={computeUrl}
                   onChange={(e) => setComputeUrl(e.target.value)}
                 />
@@ -298,7 +298,7 @@ export function StageServices() {
                   id="compute-code"
                   type="password"
                   className="h-8 text-xs"
-                  placeholder="Setup code from PRM-face boot log"
+                  placeholder="Setup code from PRM-Compute boot log"
                   value={computeSetupCode}
                   onChange={(e) => setComputeSetupCode(e.target.value)}
                 />
@@ -306,7 +306,7 @@ export function StageServices() {
             </div>
             <div className="flex items-center justify-between pt-1">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <Terminal className="h-3 w-3" /> Port 8001 (FastAPI / InsightFace)
+                <Terminal className="h-3 w-3" /> Port 8005 (FastAPI)
               </span>
               <div className="flex items-center gap-2">
                 <Button

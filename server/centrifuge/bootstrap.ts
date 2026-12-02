@@ -6,6 +6,7 @@ import { getState, setState } from "./state";
 import { runAccountStep, runTypeMigration } from "./bootstrap-steps/accounts";
 import { runAnalysisStep } from "./bootstrap-steps/analysis";
 import { runBackfillStep } from "./bootstrap-steps/backfill";
+import { runFollowsStep } from "./bootstrap-steps/follows";
 import { runSubscribeStep } from "./bootstrap-steps/subscribe";
 import { BOOTSTRAP_KEYS, type StepContext, type StepResult } from "./bootstrap-steps/types";
 
@@ -32,19 +33,22 @@ export class BootstrapBusyError extends Error {
  */
 const BOOTSTRAP_LOCK_KEY = "4847634957311693652";
 
-const RUNNERS: Record<1 | 2 | 3 | 4 | 5, (ctx: StepContext) => Promise<StepResult>> = {
+const RUNNERS: Record<1 | 2 | 3 | 4 | 5 | 6, (ctx: StepContext) => Promise<StepResult>> = {
   1: runTypeMigration,
   2: runAccountStep,
   3: runSubscribeStep,
   4: runAnalysisStep,
   // After step 3, which subscribes the accounts whose older history this pulls.
   5: runBackfillStep,
+  // After step 2, which creates the accounts the lists name.
+  6: runFollowsStep,
 };
 
 /** Markers that say a step already finished; a step with one is skipped unless `restart`. */
 const DONE_MARKERS: Partial<Record<number, string>> = {
   1: BOOTSTRAP_KEYS.step1Done,
   3: BOOTSTRAP_KEYS.step3Done,
+  6: BOOTSTRAP_KEYS.step6Done,
 };
 
 async function writeProgress(p: BootstrapProgress): Promise<void> {
@@ -107,7 +111,7 @@ export async function runBootstrap(
   if (!centrifugeEnabled()) throw new Error("Centrifuge is disabled");
   const log = opts.log ?? ((s: string) => console.log(s));
   const shouldStop = opts.shouldStop ?? (() => false);
-  const steps = (opts.steps ?? [1, 2, 3, 4, 5]).filter((s): s is 1 | 2 | 3 | 4 | 5 => s in RUNNERS).sort();
+  const steps = (opts.steps ?? [1, 2, 3, 4, 5, 6]).filter((s): s is 1 | 2 | 3 | 4 | 5 | 6 => s in RUNNERS).sort();
 
   return withBootstrapLock(async () => {
     if (opts.restart) {

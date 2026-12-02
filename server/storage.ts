@@ -109,6 +109,7 @@ import {
   type SocialNetworkChange,
   type InsertSocialNetworkChange,
   socialAccountHistory,
+  centrifugeInstances,
   type SocialAccountHistoryKind,
   type SocialAccountHistoryEntry,
   type SocialAccountHistoryDetail,
@@ -172,6 +173,7 @@ import { sseManager } from "./middleware/sse";
 import { afterAccountInsert } from "./centrifuge/writers";
 import { centrifugeEnabled } from "./centrifuge/config";
 import { enqueuePostChanges, loadPostState } from "./centrifuge/post-commits";
+import { escapeLike } from "./search";
 
 const ME_PERSON_ID_KEY = "me_person_id";
 
@@ -977,8 +979,8 @@ export class DatabaseStorage implements IStorage {
   }
 
   private async searchPeople(searchQuery: string, lowValue: boolean): Promise<Person[]> {
-    const query = `%${searchQuery}%`;
-    const startQuery = `${searchQuery}%`;
+    const query = `%${escapeLike(searchQuery)}%`;
+    const startQuery = `${escapeLike(searchQuery)}%`;
     
     return await db
       .select()
@@ -2893,7 +2895,7 @@ export class DatabaseStorage implements IStorage {
   // Group operations
   async getAllGroups(searchQuery?: string): Promise<any[]> {
     const groupsList = await (searchQuery
-      ? db.select().from(groups).where(ilike(groups.name, `%${searchQuery}%`))
+      ? db.select().from(groups).where(ilike(groups.name, `%${escapeLike(searchQuery)}%`))
       : db.select().from(groups));
 
     // Fetch social accounts counts for all groups
@@ -3782,29 +3784,31 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteSocialAccount(id: string): Promise<void> {
-    const [row] = await db
-      .select({
-        id: socialAccounts.id,
-        centrifugeId: socialAccounts.centrifugeId,
-        typeId: socialAccounts.typeId,
-        instagramUserId: socialAccounts.instagramUserId,
-        username: socialAccounts.username,
-      })
-      .from(socialAccounts)
-      .where(eq(socialAccounts.id, id))
-      .limit(1);
+    await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          id: socialAccounts.id,
+          centrifugeId: socialAccounts.centrifugeId,
+          typeId: socialAccounts.typeId,
+          instagramUserId: socialAccounts.instagramUserId,
+          username: socialAccounts.username,
+        })
+        .from(socialAccounts)
+        .where(eq(socialAccounts.id, id))
+        .limit(1);
 
-    // Remove this social account ID from all people's socialAccountUuids arrays in a single SQL query
-    await db.execute(sql`
-      UPDATE people
-      SET social_account_uuids = array_remove(social_account_uuids, ${id})
-      WHERE ${id} = ANY(social_account_uuids)
-    `);
-    
-    await db.delete(socialAccounts).where(eq(socialAccounts.id, id));
-    if (row) {
-      await onLocalAccountsDeleted([row]);
-    }
+      // Remove this social account ID from all people's socialAccountUuids arrays in a single SQL query
+      await tx.execute(sql`
+        UPDATE people
+        SET social_account_uuids = array_remove(social_account_uuids, ${id})
+        WHERE ${id} = ANY(social_account_uuids)
+      `);
+
+      await tx.delete(socialAccounts).where(eq(socialAccounts.id, id));
+      if (row) {
+        await onLocalAccountsDeleted([row]);
+      }
+    });
     meSocialAccountIdsCache.clear();
     syncEntityInBackground("social_account", id);
     removeAccountPostVectorsInBackground(id);
@@ -3934,13 +3938,13 @@ export class DatabaseStorage implements IStorage {
       }
     }
 
-    // 8. Clear people social account links
-    await db.update(people).set({ socialAccountUuids: [] });
+    // 8-9. Clear people social account links, delete social accounts, and record blocklist entries atomically
+    await db.transaction(async (tx) => {
+      await tx.update(people).set({ socialAccountUuids: [] });
+      await tx.delete(socialAccounts);
+      await onLocalAccountsDeleted(allAccounts);
+    });
     meSocialAccountIdsCache.clear();
-
-    // 9. Delete social accounts (cascades to posts, post comments, history, follows, etc.)
-    await db.delete(socialAccounts);
-    await onLocalAccountsDeleted(allAccounts);
 
     return {
       deleted: count,
@@ -4137,6 +4141,7 @@ export class DatabaseStorage implements IStorage {
       .innerJoin(socialAccountTypes, eq(socialAccounts.typeId, socialAccountTypes.id))
       .where(
         and(
+          visibleAccount,
           inArray(socialAccounts.username, uniqueUsernames),
           inArray(sql`LOWER(${socialAccountTypes.name})`, uniquePlatforms)
         )
@@ -4521,13 +4526,15 @@ export class DatabaseStorage implements IStorage {
         imageChange: socialAccountHistory.imageChange,
         commitHash: socialAccountHistory.commitHash,
         authorInstance: socialAccountHistory.authorInstance,
-        authorNickname: socialAccountHistory.authorNickname,
+        // The author's current nickname; the one frozen on the row is the fallback.
+        authorNickname: sql<string | null>`coalesce(${centrifugeInstances.nickname}, ${socialAccountHistory.authorNickname})`,
         origin: socialAccountHistory.origin,
         isAnalysis: socialAccountHistory.isAnalysis,
         analysisKind: socialAccountHistory.analysisKind,
         analysisModel: socialAccountHistory.analysisModel,
       })
       .from(socialAccountHistory)
+      .leftJoin(centrifugeInstances, eq(centrifugeInstances.uuid, socialAccountHistory.authorInstance))
       .where(whereClause)
       .orderBy(desc(socialAccountHistory.detectedAt))
       .limit(limit)

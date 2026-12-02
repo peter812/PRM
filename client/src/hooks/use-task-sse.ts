@@ -92,13 +92,13 @@ export function useTaskSSE(enabled: boolean) {
       try {
         const data = JSON.parse(e.data);
         if (data.action === "progress" && data.id && data.parentTaskId) {
-          queryClient.setQueryData<{
+          queryClient.setQueriesData<{
             items: any[];
             total: number;
             page: number;
             limit: number;
             totalPages: number;
-          }>(["/api/image-tasks", "parent", data.parentTaskId], (old) =>
+          }>({ queryKey: ["/api/image-tasks", "parent", data.parentTaskId] }, (old) =>
             old
               ? {
                   ...old,

@@ -20,6 +20,7 @@ import { interactions, interactionTypes, dailyNotes, notes, FAMILY_RELATIONSHIP_
 import { eq, and, ne, or, ilike, inArray, desc, sql, gte, type SQL } from "drizzle-orm";
 import { searchUniversal } from "./vector-universal";
 import { searchAppKnowledge } from "./vector-app-knowledge";
+import { escapeLike } from "./search";
 import { computeFamilyLabels } from "./family-relations-helper";
 import { chat as aiChat, resolveModel, type AiMessage, type ResolvedModel } from "./ai/provider";
 import { getPrompt } from "./prompts";
@@ -842,7 +843,7 @@ export const AI_TOOLS: AiToolDefinition[] = [
         return { summary: `Pulled daily note for ${date}`, data: { results: [trimDailyNote(note)] } };
       }
       const query = asString(args.query).trim();
-      const pattern = `%${query}%`;
+      const pattern = `%${escapeLike(query)}%`;
       const rows = await db
         .select()
         .from(dailyNotes)
@@ -875,10 +876,11 @@ export const AI_TOOLS: AiToolDefinition[] = [
         return { summary: "Pulled note", data: trimNote(note) };
       }
       const query = asString(args.query).trim();
+      const pattern = `%${escapeLike(query)}%`;
       const rows = await db
         .select()
         .from(notes)
-        .where(query ? ilike(notes.content, `%${query}%`) : undefined)
+        .where(query ? ilike(notes.content, pattern) : undefined)
         .orderBy(desc(notes.createdAt))
         .limit(MAX_SEARCH_RESULTS);
       const results = rows.map(trimNote);
@@ -913,11 +915,12 @@ export const AI_TOOLS: AiToolDefinition[] = [
         return { summary: "Pulled interaction", data: trimInteraction(found) };
       }
       const query = asString(args.query).trim();
+      const pattern = `%${escapeLike(query)}%`;
       const rows = await db
         .select()
         .from(interactions)
         .leftJoin(interactionTypes, eq(interactions.typeId, interactionTypes.id))
-        .where(query ? ilike(interactions.description, `%${query}%`) : undefined)
+        .where(query ? ilike(interactions.description, pattern) : undefined)
         .orderBy(desc(interactions.date))
         .limit(MAX_SEARCH_RESULTS);
       const results = rows

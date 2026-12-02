@@ -653,25 +653,43 @@ async function validateAndSyncSchema(): Promise<void> {
     await pool.query(`
       ALTER TABLE events ADD COLUMN IF NOT EXISTS category TEXT;
       ALTER TABLE events ADD COLUMN IF NOT EXISTS severity TEXT;
-      UPDATE events SET
-        category = CASE
-          WHEN type LIKE 'centrifuge_%' THEN 'application'
-          WHEN type LIKE 'instagram_%' OR type LIKE 'social_%' THEN 'social'
-          ELSE 'application' END,
-        severity = CASE
-          WHEN type IN ('instagram_post_deleted', 'instagram_posts_deleted') THEN 'warning'
-          WHEN type IN ('instagram_post_undeleted', 'instagram_posts_undeleted') THEN 'info'
-          WHEN type = 'centrifuge_sync_failing' THEN 'critical'
-          WHEN type = 'centrifuge_alert' THEN
-            CASE sub_title WHEN 'critical' THEN 'critical' WHEN 'warning' THEN 'warning' ELSE 'info' END
-          WHEN type LIKE 'centrifuge_%' THEN 'change'
-          ELSE 'info' END
-      WHERE category IS NULL OR severity IS NULL;
-      ALTER TABLE events ALTER COLUMN category SET DEFAULT 'application';
-      ALTER TABLE events ALTER COLUMN category SET NOT NULL;
-      ALTER TABLE events ALTER COLUMN severity SET DEFAULT 'info';
-      ALTER TABLE events ALTER COLUMN severity SET NOT NULL;
+    `);
+    const nullableCols = await pool.query<{ column_name: string }>(
+      `SELECT column_name
+       FROM information_schema.columns
+       WHERE table_schema = current_schema()
+         AND table_name = 'events'
+         AND column_name IN ('category', 'severity')
+         AND is_nullable = 'YES'`,
+    );
+    if (nullableCols.rows.length > 0) {
+      await pool.query(`
+        UPDATE events SET
+          category = CASE
+            WHEN type LIKE 'centrifuge_%' THEN 'application'
+            WHEN type LIKE 'instagram_%' OR type LIKE 'social_%' THEN 'social'
+            ELSE 'application' END,
+          severity = CASE
+            WHEN type IN ('instagram_post_deleted', 'instagram_posts_deleted') THEN 'warning'
+            WHEN type IN ('instagram_post_undeleted', 'instagram_posts_undeleted') THEN 'info'
+            WHEN type = 'centrifuge_sync_failing' THEN 'critical'
+            WHEN type = 'centrifuge_alert' THEN
+              CASE sub_title WHEN 'critical' THEN 'critical' WHEN 'warning' THEN 'warning' ELSE 'info' END
+            WHEN type LIKE 'centrifuge_%' THEN 'change'
+            ELSE 'info' END
+        WHERE category IS NULL OR severity IS NULL;
+        ALTER TABLE events ALTER COLUMN category SET DEFAULT 'application';
+        ALTER TABLE events ALTER COLUMN category SET NOT NULL;
+        ALTER TABLE events ALTER COLUMN severity SET DEFAULT 'info';
+        ALTER TABLE events ALTER COLUMN severity SET NOT NULL;
+      `);
+    }
+    await pool.query(`
       CREATE INDEX IF NOT EXISTS events_category_created_idx ON events (category, created_at);
+    `);
+    // Private accounts live on the Issues page only; drop the events older builds raised for them.
+    await pool.query(`
+      DELETE FROM events WHERE type = 'social_account_issue' AND log->0->'data'->>'issueKind' = 'private';
     `);
 
     // Same reason as above: these two tables post-date most databases.
@@ -954,6 +972,8 @@ async function validateAndSyncSchema(): Promise<void> {
         sent_at TIMESTAMP
       );
       CREATE INDEX IF NOT EXISTS centrifuge_outbox_status_id_idx ON centrifuge_outbox (status, id);
+      CREATE INDEX IF NOT EXISTS centrifuge_outbox_entity_idx ON centrifuge_outbox (local_entity_id, (commit->>'entityType'));
+      CREATE INDEX IF NOT EXISTS centrifuge_outbox_history_idx ON centrifuge_outbox ((commit->>'historyId'));
 
       CREATE TABLE IF NOT EXISTS centrifuge_sync_state (
         key TEXT PRIMARY KEY,
@@ -961,10 +981,17 @@ async function validateAndSyncSchema(): Promise<void> {
         updated_at TIMESTAMP NOT NULL DEFAULT now()
       );
 
+      CREATE TABLE IF NOT EXISTS centrifuge_instances (
+        uuid TEXT PRIMARY KEY,
+        nickname TEXT NOT NULL,
+        updated_at TIMESTAMP NOT NULL DEFAULT now()
+      );
+
       CREATE UNIQUE INDEX IF NOT EXISTS social_accounts_centrifuge_id_idx ON social_accounts (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS social_accounts_merged_into_idx ON social_accounts (merged_into) WHERE merged_into IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS social_account_posts_centrifuge_id_idx ON social_account_posts (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS instagram_highlights_centrifuge_id_idx ON instagram_highlights (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS social_account_history_remote_batch_uniq ON social_account_history (social_account_id, batch_id) WHERE origin = 'remote' AND entry_kind <> 'neighbour';
     `);
 
     await applyMeRule();

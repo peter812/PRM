@@ -4,6 +4,7 @@
 // nothing is sent until the address, login and target number are all set, and
 // events below the minimum severity (default: above info) are skipped.
 import { EVENT_SEVERITIES, type EventSeverity } from "@shared/schema";
+import { assertSafeServiceUrl } from "./utils/ssrf";
 import { storage } from "./storage";
 
 export const SMS_SETTING_KEYS = {
@@ -31,7 +32,10 @@ export async function sendSms(text: string): Promise<void> {
   const [address, username, password, phone] = await Promise.all([a, u, pw, ph].map((k) => storage.getAppSetting(k)));
   if (!address || !username || !password || !phone) throw new Error("SMS gateway is not configured");
 
-  const res = await fetch(`${gatewayUrl(address)}/message`, {
+  const baseUrl = gatewayUrl(address);
+  await assertSafeServiceUrl(baseUrl, "SMS gateway address");
+
+  const res = await fetch(`${baseUrl}/message`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -39,6 +43,7 @@ export async function sendSms(text: string): Promise<void> {
     },
     body: JSON.stringify({ textMessage: { text }, phoneNumbers: [phone] }),
     signal: AbortSignal.timeout(10_000),
+    redirect: "error", // a redirect would replay Basic auth credentials to another host
   });
   if (!res.ok) throw new Error(`SMS gateway answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
 }

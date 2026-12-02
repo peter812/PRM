@@ -623,6 +623,11 @@ export const socialAccountHistory = pgTable("social_account_history", {
     .on(t.socialAccountId, t.detectedAt)
     .where(sql`entry_kind = 'direct'`),
   index("idx_social_account_history_observed_via").on(t.observedViaAccountId),
+  // One pulled row per Centrifuge batch (server/centrifuge/history-rows.ts). Neighbour rows share their
+  // owner's batchId, so they stay out.
+  uniqueIndex("social_account_history_remote_batch_uniq")
+    .on(t.socialAccountId, t.batchId)
+    .where(sql`origin = 'remote' AND entry_kind <> 'neighbour'`),
 ]);
 
 export const socialFollows = pgTable("social_follows", {
@@ -2926,11 +2931,21 @@ export const centrifugeOutbox = pgTable("centrifuge_outbox", {
   sentAt: timestamp("sent_at"),
 }, (t) => [
   index("centrifuge_outbox_status_id_idx").on(t.status, t.id),
+  // "Already queued?" checks look commits up by entity and by history row; without these they scan the whole outbox.
+  index("centrifuge_outbox_entity_idx").on(t.localEntityId, sql`(${t.commit}->>'entityType')`),
+  index("centrifuge_outbox_history_idx").on(sql`(${t.commit}->>'historyId')`),
 ]);
 
 export const centrifugeSyncState = pgTable("centrifuge_sync_state", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** Current nickname of each other PRM seen on commits. History rows keep only the uuid, so a rename shows everywhere. */
+export const centrifugeInstances = pgTable("centrifuge_instances", {
+  uuid: text("uuid").primaryKey(),
+  nickname: text("nickname").notNull(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

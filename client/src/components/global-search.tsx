@@ -1,6 +1,6 @@
 import { formatPersonName, personInitials } from "@shared/person-name";
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
-import { Search as SearchIcon, Sparkles, Calendar, FileText, AtSign, BookOpen, MessageSquare, ChevronDown, LayoutGrid, History, X } from "lucide-react";
+import { Search as SearchIcon, Sparkles, Calendar, FileText, AtSign, BookOpen, MessageSquare, ChevronDown, LayoutGrid, History, X, Loader2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -344,13 +344,15 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
     queryParams.set(paramName, value.toString());
   });
 
-  const { data: results } = useQuery<MegaSearchResult>({
+  const isDebouncing = searchQuery.trim().length > 0 && searchQuery.trim() !== debouncedQuery && !isUuidQuery;
+
+  const { data: results, isFetching: isFetchingSearch } = useQuery<MegaSearchResult>({
     queryKey: debouncedQuery.length > 0 && !isUuidQuery ? [`/api/mega-search?${queryParams.toString()}`] : ["/api/mega-search"],
     enabled: debouncedQuery.length > 0 && !isUuidQuery,
   });
 
   // UUID lookup query
-  const { data: uuidResult } = useQuery<UuidLookupResult>({
+  const { data: uuidResult, isFetching: isFetchingUuid } = useQuery<UuidLookupResult>({
     queryKey: [`/api/uuid-lookup/${searchQuery.trim()}`],
     enabled: isUuidQuery,
   });
@@ -726,7 +728,12 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
               </div>
             </div>
           ) : isUuidQuery ? (
-            uuidResult ? (
+            isFetchingUuid && !uuidResult ? (
+              <div className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Searching...
+              </div>
+            ) : uuidResult ? (
               <div className="py-2">
                 <div className="px-3 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2">
                   <SearchIcon className="h-3 w-3" />
@@ -769,6 +776,11 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
                 No match found for this UUID
               </div>
             )
+          ) : isDebouncing || (isFetchingSearch && !results) ? (
+            <div className="p-4 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Searching...
+            </div>
           ) : totalResults === 0 ? (
             <div className="p-4 text-center text-sm text-muted-foreground">
               No results found

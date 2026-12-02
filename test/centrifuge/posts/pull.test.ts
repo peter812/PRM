@@ -12,6 +12,7 @@ import { db } from "../../../server/db";
 import { applyHighlightCommit, applyPostCommit } from "../../../server/centrifuge/posts-apply";
 import { STATE_KEYS, setState } from "../../../server/centrifuge/state";
 import { insertAccount, insertPost, resetDb } from "../../helpers/db";
+import { isolateEnv } from "../../helpers/fake";
 
 const POST_CF = "11111111-1111-4111-8111-111111111111";
 const HL_CF = "22222222-2222-4222-8222-222222222222";
@@ -38,6 +39,8 @@ function commit(p: { entityType: "post" | "highlight"; entityId: string; ops: Op
 }
 
 describe("pull: posts and highlights (sub-plan 22)", () => {
+  isolateEnv();
+
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";

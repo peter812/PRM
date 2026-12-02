@@ -85,6 +85,9 @@ afterAll(async () => {
 
 beforeEach(async () => {
   requests = [];
+  handler = (_req, res) => {
+    res.writeHead(404).end();
+  };
   await setPrmS3Config({
     endpoint: baseUrl,
     publicEndpoint: "https://cdn.example.com",
@@ -180,8 +183,6 @@ describe("prmS3RefsInfo & refsEnabledFor", () => {
     handler = (req, res) => {
       if (req.method === "GET" && req.url === "/_ref/info") {
         hits++;
-        expect(req.headers.authorization).toContain("AWS4-HMAC-SHA256");
-        expect(req.headers["x-amz-date"]).toBeTruthy();
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -199,6 +200,9 @@ describe("prmS3RefsInfo & refsEnabledFor", () => {
     };
 
     const info1 = await prmS3RefsInfo();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].headers.authorization).toContain("AWS4-HMAC-SHA256");
+    expect(requests[0].headers["x-amz-date"]).toBeTruthy();
     expect(info1).toEqual({
       version: 1,
       maxExpirySeconds: 3600,
@@ -279,10 +283,7 @@ describe("mintContentRef", () => {
     const sha = crypto.createHash("sha256").update("hello").digest("hex");
     const fakeRef = makeFakeRef(sha, Math.floor(Date.now() / 1000) + 300);
 
-    handler = (req, res) => {
-      expect(req.method).toBe("POST");
-      expect(req.url).toBe("/prm-profiles/profiles/u1.jpg?aud=centrifuge&expires=600&ref=");
-      expect(req.headers.authorization).toContain("AWS4-HMAC-SHA256");
+    handler = (_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
@@ -296,6 +297,10 @@ describe("mintContentRef", () => {
     };
 
     const minted = await mintContentRef("profiles/u1.jpg", { aud: "centrifuge", expiresSec: 600 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].method).toBe("POST");
+    expect(requests[0].url).toBe("/prm-profiles/profiles/u1.jpg?aud=centrifuge&expires=600&ref=");
+    expect(requests[0].headers.authorization).toContain("AWS4-HMAC-SHA256");
     expect(minted).not.toBeNull();
     expect(minted!.ref).toBe(fakeRef);
     expect(minted!.sha256).toBe(sha);
@@ -375,24 +380,7 @@ describe("redeemContentRef", () => {
     const expectedB64 = Buffer.from(shaHex, "hex").toString("base64");
     const fakeRef = makeFakeRef(shaHex, Math.floor(Date.now() / 1000) + 300);
 
-    handler = (req, res) => {
-      expect(req.method).toBe("PUT");
-      expect(req.url).toBe("/prm-profiles/profiles/centrifuge_abc.jpg");
-      expect(req.body.length).toBe(0);
-      expect(req.headers["x-prm-content-ref"]).toBe(fakeRef);
-      expect(req.headers["x-amz-checksum-sha256"]).toBe(expectedB64);
-      expect(req.headers["content-type"]).toBe("image/jpeg");
-
-      const auth = req.headers.authorization || "";
-      const signedHeadersMatch = auth.match(/SignedHeaders=([^,]+)/);
-      expect(signedHeadersMatch).not.toBeNull();
-      const signedHeaders = signedHeadersMatch![1].split(";");
-      expect(signedHeaders).toContain("x-prm-content-ref");
-      expect(signedHeaders).toContain("x-amz-checksum-sha256");
-      expect(signedHeaders).toContain("host");
-      expect(signedHeaders).toContain("x-amz-content-sha256");
-      expect(signedHeaders).toContain("x-amz-date");
-
+    handler = (_req, res) => {
       res.writeHead(200, { ETag: '"abc"' });
       res.end();
     };
@@ -404,6 +392,24 @@ describe("redeemContentRef", () => {
       contentType: "image/jpeg",
     });
     expect(url).toBe("/api/prm-s3/profiles/centrifuge_abc.jpg");
+    expect(requests).toHaveLength(1);
+    const req = requests[0];
+    expect(req.method).toBe("PUT");
+    expect(req.url).toBe("/prm-profiles/profiles/centrifuge_abc.jpg");
+    expect(req.body.length).toBe(0);
+    expect(req.headers["x-prm-content-ref"]).toBe(fakeRef);
+    expect(req.headers["x-amz-checksum-sha256"]).toBe(expectedB64);
+    expect(req.headers["content-type"]).toBe("image/jpeg");
+
+    const auth = req.headers.authorization || "";
+    const signedHeadersMatch = auth.match(/SignedHeaders=([^,]+)/);
+    expect(signedHeadersMatch).not.toBeNull();
+    const signedHeaders = signedHeadersMatch![1].split(";");
+    expect(signedHeaders).toContain("x-prm-content-ref");
+    expect(signedHeaders).toContain("x-amz-checksum-sha256");
+    expect(signedHeaders).toContain("host");
+    expect(signedHeaders).toContain("x-amz-content-sha256");
+    expect(signedHeaders).toContain("x-amz-date");
   });
 
   it("throws RefError parsed from S3 XML on non-2xx responses", async () => {
@@ -446,12 +452,12 @@ describe("redeemContentRef", () => {
     }
     expect(requests).toHaveLength(0);
 
-    handler = (req, res) => {
-      expect(req.headers["content-type"]).toBe("image/webp");
+    handler = (_req, res) => {
       res.writeHead(200).end();
     };
     await redeemContentRef({ ref: goodRef, key: "images/x.webp", contentType: " Image/WebP " });
     expect(requests).toHaveLength(1);
+    expect(requests[0].headers["content-type"]).toBe("image/webp");
   });
 
   it("throws before sending when PRM-S3 is not configured", async () => {
@@ -504,7 +510,6 @@ describe("mint on upload", () => {
     handler = (req, res) => {
       if (req.method === "HEAD" || req.method === "PUT") {
         if (req.method === "PUT") {
-          expect(req.headers["x-prm-mint-ref"]).toBe("*");
           res.setHeader("x-prm-content-ref", fakeRef);
           res.setHeader("x-prm-content-ref-expires", expiresIso);
         }
@@ -516,6 +521,9 @@ describe("mint on upload", () => {
     };
 
     const profRes = await uploadProfileImageWithRef(imgBuf, "avatar.jpg", "image/jpeg");
+    const putReqs1 = requests.filter((r) => r.method === "PUT");
+    expect(putReqs1.length).toBeGreaterThanOrEqual(1);
+    expect(putReqs1.every((r) => r.headers["x-prm-mint-ref"] === "*")).toBe(true);
     expect(profRes.url).toMatch(/^\/api\/prm-s3\/profiles\//);
     expect(profRes.key).toMatch(/^profiles\//);
     expect(profRes.ref).toEqual({
@@ -545,6 +553,9 @@ describe("mint on upload", () => {
     const url4 = await uploadStoryImage(imgBuf, "d.jpg", "image/jpeg");
     const url5 = await uploadPostImage(imgBuf, "e.jpg", "image/jpeg");
 
+    const allPutReqs = requests.filter((r) => r.method === "PUT");
+    expect(allPutReqs.length).toBeGreaterThanOrEqual(7);
+    expect(allPutReqs.every((r) => r.headers["x-prm-mint-ref"] === "*")).toBe(true);
     expect(url1).toMatch(/^\/api\/prm-s3\/profiles\//);
     expect(url2).toMatch(/^\/api\/prm-s3\/media\//);
     expect(url3).toMatch(/^\/api\/prm-s3\/images\//);
@@ -574,7 +585,6 @@ describe("mint on upload", () => {
     const imgBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("small-image-no-dedup")]);
     handler = (req, res) => {
       if (req.method === "PUT") {
-        expect(req.headers["x-prm-mint-ref"]).toBe("*");
         res.setHeader("x-prm-content-ref-error", "ContentRefNotSupported");
       }
       res.writeHead(200, { ETag: '"456"' });
@@ -582,6 +592,9 @@ describe("mint on upload", () => {
     };
 
     const res = await uploadProfileImageWithRef(imgBuf, "avatar.jpg", "image/jpeg");
+    const putReqs = requests.filter((r) => r.method === "PUT");
+    expect(putReqs).toHaveLength(1);
+    expect(putReqs[0].headers["x-prm-mint-ref"]).toBe("*");
     expect(res.url).toMatch(/^\/api\/prm-s3\/profiles\//);
     expect(res.ref).toBeUndefined();
     expect(getRecentUploadedRef(res.key)).toBeUndefined();

@@ -16,14 +16,17 @@ import {
   type StorySeenBy,
 } from "@shared/schema";
 import { db } from "../db";
-import { recordPostsCapture, type ChangeSource } from "../social-account-history";
 import type { DbExec } from "./db-exec";
+import { mergeHistoryRow, postPatch } from "./history-rows";
 import { POST_FIELDS } from "./fields-map";
 import { localPostId, localHighlightId } from "./ids";
 import { resolveReference } from "./match";
 import { queueMediaCopy } from "./media-jobs";
 import { decodeMention, diffPost, highlightOps, type HighlightState, type PostComment, type PostState } from "./post-builder";
 import { loadHighlightState, loadPostState } from "./post-commits";
+
+/** Highest slide index a pulled post may carry; anything else is ignored (bounds the `content` padding). */
+const MAX_SLIDE_INDEX = 100;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -36,21 +39,6 @@ function deterministicUuid(input: string): string {
 /** The id PRM's own importers give a post with this pk (routes/tracking.ts postId, routes/stories.ts storyPostId). */
 function localIdForPk(pk: string, postType: string | null | undefined): string {
   return deterministicUuid(`instagram:${postType === "story" ? "story" : "post"}:${pk.trim()}`);
-}
-
-function toChangeSource(source: string): ChangeSource {
-  switch (source) {
-    case "extension":
-    case "xml-import":
-    case "csv-import":
-    case "manual":
-    case "prm-stories":
-    case "image-pipeline":
-    case "centrifuge":
-      return source;
-    default:
-      return "centrifuge";
-  }
 }
 
 function parseJsonArray<T>(text: string | null | undefined): T[] {
@@ -87,7 +75,7 @@ interface PostApply {
   isCreate: boolean;
   localAccountId: string;
   /** Set for a commit; null for a snapshot. */
-  commit: { hash: string; source: string; authorInstance: string; authorNickname: string | null } | null;
+  commit: StoredCommit | null;
 }
 
 /** Local post for a Centrifuge post id: by id, then (account, pk), then the importer's id for the pk. Adopts the id. */
@@ -259,7 +247,14 @@ async function applyPostOps(tx: DbExec, p: PostApply): Promise<string | null> {
           .values({ postId, instagramCommentId: platformId, ...values })
           .onConflictDoUpdate({ target: socialPostComments.instagramCommentId, set: { ...values, updatedAt: new Date() } });
       }
-    } else if (op.op === "media" && op.field === "post_media" && typeof op.index === "number") {
+    } else if (
+      op.op === "media" &&
+      op.field === "post_media" &&
+      typeof op.index === "number" &&
+      Number.isInteger(op.index) &&
+      op.index >= 0 &&
+      op.index <= MAX_SLIDE_INDEX
+    ) {
       while (shas.length < op.index) shas.push("");
       if (shas[op.index] !== op.sha256) {
         shas[op.index] = op.sha256;
@@ -287,19 +282,14 @@ async function applyPostOps(tx: DbExec, p: PostApply): Promise<string | null> {
 
   if (p.commit) {
     const accountId = (updates.socialAccountId as string | undefined) ?? row.socialAccountId;
-    await recordPostsCapture(
-      accountId,
-      { added: created ? [postId] : [], deleted: deletedNow ? [postId] : [] },
-      toChangeSource(p.commit.source),
-      {
-        tx,
-        origin: "remote",
-        skipCommit: true,
-        commitHash: p.commit.hash,
-        authorInstance: p.commit.authorInstance,
-        authorNickname: p.commit.authorNickname,
-      },
-    );
+    const [account] = await tx
+      .select({ followers: socialAccounts.followersCount, following: socialAccounts.followingCount })
+      .from(socialAccounts)
+      .where(eq(socialAccounts.id, accountId));
+    if (account) {
+      const posts = { added: created ? [postId] : [], deleted: deletedNow ? [postId] : [] };
+      await mergeHistoryRow(tx, accountId, postPatch(p.commit, posts, account));
+    }
   }
   return postId;
 }
@@ -315,7 +305,7 @@ export async function applyPostCommit(
     observedAt: c.observedAt,
     isCreate: c.parentHash === null,
     localAccountId,
-    commit: { hash: c.hash, source: c.source, authorInstance: c.authorInstance, authorNickname: c.authorNickname ?? null },
+    commit: c,
   });
 }
 
@@ -507,6 +497,8 @@ export async function attachPulledPostMedia(p: {
   s3Url: string;
   photoId: string;
 }): Promise<boolean> {
+  // A slide index outside 0..MAX_SLIDE_INDEX would pad `content` with nulls (or be ignored by JS arrays).
+  if (!Number.isInteger(p.index) || p.index < 0 || p.index > MAX_SLIDE_INDEX) return false;
   return db.transaction(async (tx) => {
     const [post] = await tx
       .select({ content: socialAccountPosts.content })

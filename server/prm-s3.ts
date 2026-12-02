@@ -194,7 +194,6 @@ export async function setPrmS3Config(config: {
   cachedClient = null;
   cachedClientKey = "";
   presignedUrlCache.clear();
-  presignedUrlCacheWindow = "";
   signingKeyCache.clear();
   healthCache = null;
   refsInfoCache = null;
@@ -256,8 +255,8 @@ export async function getPrmS3Client(): Promise<{ client: S3Client; cfg: PrmS3Co
 // derived once per scope date, and each (window, key) URL is memoised.
 
 const signingKeyCache = new Map<string, Buffer>();
+const SIGNING_KEY_CACHE_MAX = 32;
 const presignedUrlCache = new Map<string, string>();
-let presignedUrlCacheWindow = "";
 const PRESIGNED_URL_CACHE_MAX = 50_000;
 
 const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
@@ -269,11 +268,14 @@ function uriEncode(value: string): string {
 }
 
 function getSigningKey(secretAccessKey: string, scopeDate: string, region: string): Buffer {
-  const cacheKey = `${scopeDate}|${region}`;
+  const secretHash = sha256Hex(secretAccessKey);
+  const cacheKey = `${secretHash}|${scopeDate}|${region}`;
   let key = signingKeyCache.get(cacheKey);
   if (!key) {
     key = hmac(hmac(hmac(hmac("AWS4" + secretAccessKey, scopeDate), region), "s3"), "aws4_request");
-    signingKeyCache.clear();
+    if (signingKeyCache.size >= SIGNING_KEY_CACHE_MAX) {
+      signingKeyCache.clear();
+    }
     signingKeyCache.set(cacheKey, key);
   }
   return key;
@@ -301,11 +303,7 @@ export function presignPrmS3PublicUrl(
   const windowStart = Math.floor(nowMs / 1000 / PRM_S3_PRESIGN_WINDOW_SECONDS) * PRM_S3_PRESIGN_WINDOW_SECONDS;
   const amzDate = new Date(windowStart * 1000).toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
 
-  if (presignedUrlCacheWindow !== amzDate) {
-    presignedUrlCache.clear();
-    presignedUrlCacheWindow = amzDate;
-  }
-  const cacheKey = `${endpoint}|${bucket}|${key}|${JSON.stringify(extraQuery)}`;
+  const cacheKey = `${amzDate}|${cfg.accessKeyId}|${cfg.region}|${endpoint}|${bucket}|${key}|${JSON.stringify(extraQuery)}`;
   const cached = presignedUrlCache.get(cacheKey);
   if (cached) return cached;
 
@@ -336,7 +334,11 @@ export function presignPrmS3PublicUrl(
     .digest("hex");
 
   const url = `${base.protocol}//${base.host}${canonicalUri}?${query}&X-Amz-Signature=${signature}`;
-  if (presignedUrlCache.size < PRESIGNED_URL_CACHE_MAX) presignedUrlCache.set(cacheKey, url);
+  if (presignedUrlCache.size >= PRESIGNED_URL_CACHE_MAX) {
+    const oldest = presignedUrlCache.keys().next().value;
+    if (oldest !== undefined) presignedUrlCache.delete(oldest);
+  }
+  presignedUrlCache.set(cacheKey, url);
   return url;
 }
 
@@ -827,11 +829,12 @@ export async function redeemContentRef(p: {
 export async function copyPrmS3ObjectInPlace(key: string, contentType: string = "image/jpeg"): Promise<void> {
   const { client, cfg } = await getPrmS3Client();
   const bucket = bucketForKey(cfg, key);
+  const encodedKey = key.split("/").map(uriEncode).join("/");
   await client.send(
     new CopyObjectCommand({
       Bucket: bucket,
       Key: key,
-      CopySource: `${bucket}/${key}`,
+      CopySource: `${uriEncode(bucket)}/${encodedKey}`,
       MetadataDirective: "REPLACE",
       ContentType: contentType,
     }),
@@ -1151,9 +1154,16 @@ export function uploadMediaWithRef(
   return putObjectWithRef("media", buffer, filename, mime);
 }
 
+async function resolveStorageKey(keyOrUrl: string): Promise<string | null> {
+  if (keyOrUrl.includes("://") && !lastKnownConfig) {
+    await getPrmS3Config().catch(() => {});
+  }
+  return keyFromLocation(keyOrUrl);
+}
+
 export async function putPrmS3Object(keyOrUrl: string, buffer: Buffer, mimeType: string): Promise<string> {
-  const key = normalizePrmS3Key(keyOrUrl);
-  if (key.includes("..") || !STORAGE_KEY_PREFIXES.some((p) => key.startsWith(p))) {
+  const key = await resolveStorageKey(keyOrUrl);
+  if (!key) {
     throw new Error(`Access denied: Can only write objects under ${STORAGE_KEY_PREFIXES.join(", ")}`);
   }
   const { client, cfg } = await getPrmS3Client();
@@ -1293,9 +1303,9 @@ export function keyFromLocation(location: string): string | null {
 }
 
 export async function deleteImageFromPrmS3(imageUrl: string): Promise<void> {
-  const key = normalizePrmS3Key(imageUrl);
-  if (key.includes("..") || !STORAGE_KEY_PREFIXES.some(p => key.startsWith(p))) {
-    throw new Error("Access denied: Can only delete objects in images/ or faces/ folder");
+  const key = await resolveStorageKey(imageUrl);
+  if (!key) {
+    throw new Error(`Access denied: Can only delete objects under ${STORAGE_KEY_PREFIXES.join(", ")}`);
   }
   const { client, cfg } = await getPrmS3Client();
   await client.send(new DeleteObjectCommand({
@@ -1306,8 +1316,8 @@ export async function deleteImageFromPrmS3(imageUrl: string): Promise<void> {
 }
 
 export async function deleteMediaFromPrmS3(mediaUrl: string): Promise<void> {
-  const key = normalizePrmS3Key(mediaUrl);
-  if (key.includes("..") || !key.startsWith("media/")) {
+  const key = await resolveStorageKey(mediaUrl);
+  if (!key || !key.startsWith("media/")) {
     throw new Error("Access denied: Can only delete objects in media/ folder");
   }
   const { client, cfg } = await getPrmS3Client();
@@ -1334,12 +1344,17 @@ export async function listPrmS3ObjectKeys(prefixes: readonly string[] | string[]
 }
 
 export async function deletePrmS3ObjectKey(key: string): Promise<void> {
-  if (key.includes("..") || !STORAGE_KEY_PREFIXES.some(p => key.startsWith(p))) {
+  const slash = key.indexOf("/");
+  const safeKey =
+    slash > 0 && key.indexOf("/", slash + 1) === -1
+      ? safeStorageKey(key.slice(0, slash), key.slice(slash + 1), false)
+      : null;
+  if (!safeKey) {
     throw new Error(`Access denied: Can only delete objects under ${STORAGE_KEY_PREFIXES.join(", ")}`);
   }
   const { client, cfg } = await getPrmS3Client();
-  await client.send(new DeleteObjectCommand({ Bucket: bucketForKey(cfg, key), Key: key }));
-  recentUploadedRefs.delete(key);
+  await client.send(new DeleteObjectCommand({ Bucket: bucketForKey(cfg, safeKey), Key: safeKey }));
+  recentUploadedRefs.delete(safeKey);
 }
 
 export async function getPrmS3ObjectStream(keyOrUrl: string): Promise<{
@@ -1349,8 +1364,8 @@ export async function getPrmS3ObjectStream(keyOrUrl: string): Promise<{
   etag?: string;
 }> {
   const { client, cfg } = await getPrmS3Client();
-  const key = normalizePrmS3Key(keyOrUrl);
-  if (key.includes("..") || !STORAGE_KEY_PREFIXES.some(p => key.startsWith(p))) {
+  const key = keyFromLocation(keyOrUrl);
+  if (!key) {
     throw new Error(`Access denied: Can only access objects under ${STORAGE_KEY_PREFIXES.join(", ")}`);
   }
   const res = await client.send(new GetObjectCommand({
@@ -1402,18 +1417,21 @@ export async function getPrmS3ObjectBuffer(
 
 export function isPrmS3ImageUrl(url: string): boolean {
   if (!url) return false;
-  if (url.startsWith("/api/prm-s3/")) return true;
-  // Absolute URLs pointing at either PRM-S3 endpoint (or the historical default).
-  if (url.includes("localhost:9000") || url.includes("127.0.0.1:9000")) return true;
-  const endpoints = [
-    PRM_S3_DEFAULTS.ENDPOINT,
-    PRM_S3_DEFAULTS.PUBLIC_ENDPOINT,
-    lastKnownConfig?.endpoint || "",
-    lastKnownConfig?.publicEndpoint || "",
-  ];
-  for (const ep of endpoints) {
-    const host = ep.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-    if (host && url.includes(`//${host}/`)) return true;
+  if (url.startsWith("/api/prm-s3/")) return keyFromLocation(url) !== null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+    return false;
+  }
+  const host = parsed.host.toLowerCase();
+  const known = knownPrmS3Hosts();
+  if (known.has(host)) return true;
+  for (const h of Array.from(known)) {
+    if (host.endsWith(`.${h}`)) return true;
   }
   return false;
 }
@@ -1646,19 +1664,17 @@ export async function fetchImageBuffer(location: string): Promise<{ buffer: Buff
   // External URL (SSRF-guarded, DNS-pinned, redirect-checked, timed out, and capped)
   let target = await assertSafeExternalUrl(location);
   let res: http.IncomingMessage;
+  const signal = AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS);
 
   for (let hop = 0; ; hop++) {
-    res = await requestPinnedExternalUrl(
-      target,
-      AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
-    );
+    res = await requestPinnedExternalUrl(target, signal);
 
     const status = res.statusCode ?? 0;
     const rawLocation = status >= 300 && status < 400 ? res.headers.location : undefined;
     const redirectLocation = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
     if (!redirectLocation) break;
 
-    res.resume();
+    res.destroy();
     if (hop >= MAX_EXTERNAL_REDIRECTS) {
       throw new Error("Failed to download image: too many redirects");
     }
@@ -1668,7 +1684,7 @@ export async function fetchImageBuffer(location: string): Promise<{ buffer: Buff
 
   const status = res.statusCode ?? 0;
   if (status < 200 || status >= 300) {
-    res.resume();
+    res.destroy();
     throw new Error(`Failed to fetch image from ${location}: HTTP ${status}`);
   }
   const buffer = await readCappedIncomingMessage(res, MAX_EXTERNAL_IMAGE_BYTES);

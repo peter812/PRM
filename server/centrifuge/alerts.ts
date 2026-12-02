@@ -26,6 +26,8 @@ export async function pollAlerts(): Promise<number> {
   let newestId: string | null = null;
 
   for (const alert of res.alerts) {
+    // Advance past a bad alert too, or it is re-fetched and logged every poll.
+    newestId = alert.id;
     const valid = await verifyAlert(alert);
     if (!valid) {
       log(`[Centrifuge alerts] dropping alert ${alert.id}: invalid signature`);
@@ -41,7 +43,6 @@ export async function pollAlerts(): Promise<number> {
       }
     }
 
-    newestId = alert.id;
     processed += 1;
   }
 

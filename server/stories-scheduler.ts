@@ -19,6 +19,7 @@ import { desc, eq, gt, inArray, and, lt, or } from "drizzle-orm";
 import { db } from "./db";
 import { log } from "./vite";
 import { sseManager } from "./middleware/sse";
+import { assertSafeServiceUrl, isBlockedMetadataHost } from "./utils/ssrf";
 import { storyImporters, storyScrapeRuns, trackingJobs, type StoryImporter } from "@shared/schema";
 import { claimTrackingJobs, dueNow, failUnfinishedJobs, inQuietHours, markClaimedJobsAttached, parseQuietHours, postSettings, releaseOrphanedTrackingJobs, releaseTrackingJobs, rollForwardDueDates, type ClaimedJob } from "./tracking";
 
@@ -60,17 +61,6 @@ function randomTimeInWindow(day: Date, [start, end]: [number, number]): Date {
   at.setHours(0, 0, 0, 0);
   at.setMinutes(start + Math.floor(Math.random() * (end - start)));
   return at;
-}
-
-function isBlockedMetadataHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
-    /^169\.254\./.test(host) ||
-    host === "metadata.google.internal" ||
-    host === "metadata" ||
-    host === "fd00:ec2::254" ||
-    /^::ffff:(?:169\.254\.|a9fe:)/.test(host)
-  );
 }
 
 /**
@@ -156,13 +146,9 @@ async function lastScraperRun(importerId: string) {
 
 export type RunStart = { runId: string; status: string; error: string | null; username: string | null };
 
-/**
- * Mint a run and ask the importer's service to start it. Returns the run's
- * status after the service answered (or failed to). Safe to call from the
- * settings page's "Run now" and from the nightly tick alike; each passes its
- * own "Unseen only" setting.
- */
-export async function triggerStoriesRun(importer: StoryImporter, unseenOnly: boolean): Promise<RunStart> {
+const triggerStoriesLocks = new Map<string, Promise<unknown>>();
+
+async function triggerStoriesRunInner(importer: StoryImporter, unseenOnly: boolean): Promise<RunStart> {
   // One queued stories run per importer is enough: a second request joins it.
   const [queued] = await db
     .select({ id: storyScrapeRuns.id })
@@ -178,6 +164,25 @@ export async function triggerStoriesRun(importer: StoryImporter, unseenOnly: boo
     return { runId, status: "queued", error: null, username: null };
   }
   return startStoriesRun(importer, unseenOnly);
+}
+
+/**
+ * Mint a run and ask the importer's service to start it. Returns the run's
+ * status after the service answered (or failed to). Safe to call from the
+ * settings page's "Run now" and from the nightly tick alike; each passes its
+ * own "Unseen only" setting.
+ */
+export async function triggerStoriesRun(importer: StoryImporter, unseenOnly: boolean): Promise<RunStart> {
+  const prev = triggerStoriesLocks.get(importer.id) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(() => triggerStoriesRunInner(importer, unseenOnly));
+  triggerStoriesLocks.set(importer.id, next);
+  try {
+    return await next;
+  } finally {
+    if (triggerStoriesLocks.get(importer.id) === next) {
+      triggerStoriesLocks.delete(importer.id);
+    }
+  }
 }
 
 /**
@@ -219,21 +224,32 @@ async function startQueuedStoriesRuns(): Promise<void> {
 
   await Promise.allSettled(
     toProcess.map(async (run) => {
+      const [importer] = run.importerId ? await db.select().from(storyImporters).where(eq(storyImporters.id, run.importerId)) : [];
+      if (importer && (await hasRunInFlight(importer.id, new Date()))) return;
+
+      // Claim the row atomically so two concurrent kicks can't both start it. The token
+      // expiry lets reapStaleRuns close the row if the process dies before startRun.
+      const now = new Date();
+      const [claimed] = await db
+        .update(storyScrapeRuns)
+        .set({ status: "starting", tokenExpiresAt: new Date(now.getTime() + TOKEN_TTL_MS) })
+        .where(and(eq(storyScrapeRuns.id, run.id), eq(storyScrapeRuns.status, "queued")))
+        .returning({ id: storyScrapeRuns.id, counts: storyScrapeRuns.counts });
+      if (!claimed) return;
+
       const close = async (status: string, error: string) => {
-        await db.update(storyScrapeRuns).set({ status, error, finishedAt: new Date() }).where(eq(storyScrapeRuns.id, run.id));
+        await db.update(storyScrapeRuns).set({ status, error, finishedAt: new Date(), tokenExpiresAt: null }).where(eq(storyScrapeRuns.id, claimed.id));
         broadcastStoryRun();
       };
-      const [importer] = run.importerId ? await db.select().from(storyImporters).where(eq(storyImporters.id, run.importerId)) : [];
       if (!importer) {
         await close("error", "importer was removed while the run was queued");
         return;
       }
-      if (await hasRunInFlight(importer.id, new Date())) return;
       if (await rateLimitedUntil(importer.id)) {
         await close("skipped", "rate limited on the previous run; backing off 48 h");
         return;
       }
-      await startStoriesRun(importer, Boolean((run.counts as { unseenOnly?: boolean } | null)?.unseenOnly), run.id);
+      await startStoriesRun(importer, Boolean((claimed.counts as { unseenOnly?: boolean } | null)?.unseenOnly), claimed.id);
     }),
   );
 }
@@ -296,6 +312,8 @@ async function startRun(
   try {
     const payload = await extra(runId);
     if (!apiUrl) throw new Error("Stories service URL is not set");
+    // Vetted on save too; re-checked here so DNS can't later repoint the host at a metadata endpoint.
+    await assertSafeServiceUrl(apiUrl, "Stories service URL");
     const res = await fetch(`${apiUrl}/${kind === "stories" ? "run" : "track"}`, {
       method: "POST",
       headers: { "content-type": "application/json", ...storiesServiceHeaders(importer) },
@@ -464,10 +482,24 @@ export async function manualImporter(): Promise<StoryImporter | null> {
  * dropped kick is a batch stuck at "queued" with nothing left to wake it.
  */
 let manualKick: NodeJS.Timeout | null = null;
+let manualKickInFlight = false;
+/** While a kick runs: the shortest delay any kick asked for meanwhile, re-kicked once it ends. */
+let manualKickReKickDelay: number | null = null;
 export function kickManualTrackingJobs(delayMs = 250): void {
+  if (manualKickInFlight) {
+    manualKickReKickDelay = Math.min(manualKickReKickDelay ?? delayMs, delayMs);
+    return;
+  }
   if (manualKick) clearTimeout(manualKick);
   manualKick = setTimeout(() => {
     manualKick = null;
+    if (manualKickInFlight) {
+      manualKickReKickDelay = Math.min(manualKickReKickDelay ?? delayMs, delayMs);
+      return;
+    }
+    manualKickInFlight = true;
+    manualKickReKickDelay = null;
+    let retryDelayMs: number | null = null;
     (async () => {
       // A stories run queued behind the run that just ended goes before more tracking jobs.
       await startQueuedStoriesRuns();
@@ -488,9 +520,17 @@ export function kickManualTrackingJobs(delayMs = 250): void {
         await releaseTrackingJobs(jobs).catch(() => {});
         throw err;
       }
-      if (result.status === "unreachable" || result.status === "paused") kickManualTrackingJobs(UNREACHABLE_RETRY_MS);
-      else if (result.status === "already_running") kickManualTrackingJobs(BUSY_RETRY_MS);
-    })().catch((err) => log(`[Stories] manual tracking run: ${err instanceof Error ? err.message : err}`));
+      if (result.status === "unreachable" || result.status === "paused") retryDelayMs = UNREACHABLE_RETRY_MS;
+      else if (result.status === "already_running") retryDelayMs = BUSY_RETRY_MS;
+    })()
+      .catch((err) => log(`[Stories] manual tracking run: ${err instanceof Error ? err.message : err}`))
+      .finally(() => {
+        manualKickInFlight = false;
+        const reKick = manualKickReKickDelay;
+        manualKickReKickDelay = null;
+        const next = retryDelayMs === null ? reKick : reKick === null ? retryDelayMs : Math.min(retryDelayMs, reKick);
+        if (next !== null) kickManualTrackingJobs(next);
+      });
   }, delayMs);
 }
 

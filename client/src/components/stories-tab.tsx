@@ -11,6 +11,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { useToast } from "@/hooks/use-toast";
 import { useWindowedItems } from "@/hooks/use-windowed-items";
 import { safeJsonParse } from "@/lib/utils";
+import { safeUrl } from "@/lib/safe-url";
 import { instagramProfileUrl } from "@/lib/instagram";
 import { HIGHLIGHT_PALETTE } from "@shared/constants";
 import type { HighlightWithStints, SocialAccountPost, StorySeenBy, TrackingJob } from "@shared/schema";
@@ -289,14 +290,21 @@ export function StoryDialog({ stories, highlights, onClose }: { stories: SocialA
             {!!meta.links?.length && (
               <Row label="Links">
                 <ul className="space-y-1">
-                  {meta.links.map((l) => (
-                    <li key={l.url}>
-                      <a href={l.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline break-all">
-                        {l.display ?? l.url}
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </a>
-                    </li>
-                  ))}
+                  {meta.links.map((l) => {
+                    const href = safeUrl(l.url);
+                    return (
+                      <li key={l.url}>
+                        {href ? (
+                          <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline break-all">
+                            {l.display ?? l.url}
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <span className="break-all">{l.display ?? l.url}</span>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </Row>
             )}
@@ -310,16 +318,19 @@ export function StoryDialog({ stories, highlights, onClose }: { stories: SocialA
             {!!meta.locations?.length && <Row label="Location">{meta.locations.map((l) => l.name).join(", ")}</Row>}
             {meta.resharedPost && (() => {
               const r = meta.resharedPost;
-              const url = r.url ?? (r.code ? `https://www.instagram.com/p/${r.code}/` : null);
+              const rawUrl = r.url ?? (r.code ? `https://www.instagram.com/p/${r.code}/` : null);
+              const url = safeUrl(rawUrl);
               return (
                 <Row label={`Reshared ${r.kind ?? "post"}`}>
                   <div className="space-y-1">
-                    {url && (
+                    {url ? (
                       <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline break-all">
                         {url.replace(/^https:\/\/www\./, "")}
                         <ExternalLink className="h-3 w-3 shrink-0" />
                       </a>
-                    )}
+                    ) : rawUrl ? (
+                      <span className="break-all">{rawUrl}</span>
+                    ) : null}
                     {r.ownerUsername && <div>by {igLink(r.ownerUsername)}</div>}
                   </div>
                 </Row>

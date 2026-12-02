@@ -10,7 +10,7 @@ import { recordAccountIssueEvent } from "./events";
 
 export type Resolution = "renamed" | "recheck_ok" | "became_public" | "dismissed";
 
-/** A job hit a wall: open the issue for that kind, or bump the open one. A newly opened issue also raises an event. */
+/** A job hit a wall: open the issue for that kind, or bump the open one. A newly opened not_found issue also raises an event; private ones stay on the Issues page. */
 export async function raiseIssue(accountId: string, kind: IssueKind, job: { id: string; kind: TrackingKind }): Promise<void> {
   const [row] = await db
     .insert(socialAccountIssues)
@@ -21,7 +21,7 @@ export async function raiseIssue(accountId: string, kind: IssueKind, job: { id: 
       set: { timesSeen: sql`${socialAccountIssues.timesSeen} + 1`, lastSeenAt: new Date(), jobId: job.id, jobKind: job.kind },
     })
     .returning({ timesSeen: socialAccountIssues.timesSeen });
-  if (row?.timesSeen === 1) await recordAccountIssueEvent(accountId, kind, job);
+  if (row?.timesSeen === 1 && kind === "not_found") await recordAccountIssueEvent(accountId, job);
 }
 
 /** A job on this account got through: close the open issues that proves wrong. */

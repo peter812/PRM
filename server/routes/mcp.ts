@@ -17,6 +17,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { storage } from "../storage";
 import { AI_TOOLS } from "../ai-tools";
 import { MCP_EXCLUDED_TOOLS, readMcpSettings } from "./ai-vector";
+import { extractOrigin, getAllowedOrigins } from "../middleware/csrf";
 
 const INSTRUCTIONS =
   "PRM is a personal relationship manager. People are identified by `uuid`: " +
@@ -24,7 +25,23 @@ const INSTRUCTIONS =
 
 // Last-used timestamps are written at most once a minute per key.
 const LAST_USED_THROTTLE_MS = 60_000;
+const MAX_LAST_USED_CACHE = 1_000;
 const lastUsedWrites = new Map<string, number>();
+
+function recordLastUsedWrite(keyId: string, now: number) {
+  if (lastUsedWrites.size >= MAX_LAST_USED_CACHE) {
+    for (const [id, ts] of lastUsedWrites) {
+      if (now - ts > LAST_USED_THROTTLE_MS) lastUsedWrites.delete(id);
+    }
+    while (lastUsedWrites.size >= MAX_LAST_USED_CACHE) {
+      const oldestKey = lastUsedWrites.keys().next().value;
+      if (oldestKey === undefined) break;
+      lastUsedWrites.delete(oldestKey);
+    }
+  }
+  lastUsedWrites.delete(keyId);
+  lastUsedWrites.set(keyId, now);
+}
 
 async function mcpAuth(req: Request, res: Response, next: NextFunction) {
   try {
@@ -34,10 +51,8 @@ async function mcpAuth(req: Request, res: Response, next: NextFunction) {
 
     // Block DNS rebinding: browsers send Origin, CLI clients don't.
     const origin = req.get("origin");
-    if (origin) {
-      let host: string | null = null;
-      try { host = new URL(origin).host; } catch { /* malformed */ }
-      if (host !== req.get("host")) return res.status(403).json({ error: "Origin not allowed" });
+    if (origin && !getAllowedOrigins(req).has(extractOrigin(origin) ?? "")) {
+      return res.status(403).json({ error: "Origin not allowed" });
     }
 
     const bearer = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -51,7 +66,7 @@ async function mcpAuth(req: Request, res: Response, next: NextFunction) {
 
     const now = Date.now();
     if (now - (lastUsedWrites.get(apiKey.id) ?? 0) > LAST_USED_THROTTLE_MS) {
-      lastUsedWrites.set(apiKey.id, now);
+      recordLastUsedWrite(apiKey.id, now);
       storage.updateApiKeyLastUsed(apiKey.id).catch(() => {});
     }
 
@@ -93,8 +108,12 @@ function buildServer(tools: ReturnType<typeof exposedTools>) {
     if (!tool) {
       return { isError: true, content: [{ type: "text", text: `Unknown or disabled tool: ${req.params.name}` }] };
     }
+    const rawArgs = req.params.arguments;
+    if (rawArgs !== undefined && (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))) {
+      return { isError: true, content: [{ type: "text", text: "Tool arguments must be a JSON object" }] };
+    }
     try {
-      const result = await tool.handler(req.params.arguments ?? {}, { signal: extra.signal });
+      const result = await tool.handler((rawArgs ?? {}) as Record<string, unknown>, { signal: extra.signal });
       return { content: [{ type: "text", text: JSON.stringify(result.data) }] };
     } catch (e: any) {
       return { isError: true, content: [{ type: "text", text: e?.message ?? String(e) }] };

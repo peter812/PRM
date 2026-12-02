@@ -1,5 +1,5 @@
 import { log } from "../vite";
-import { stopBootstrapJob } from "./bootstrap-job";
+import { stopBootstrapJob, waitForBootstrapJob } from "./bootstrap-job";
 import { centrifugeConfigSource, centrifugeEnabled, getCentrifugeConfig } from "./config";
 import { clearHandshakeCache, getHandshake } from "./handshake";
 import { startMediaJobs, stopMediaJobs } from "./media-jobs";
@@ -51,29 +51,26 @@ export async function startCentrifuge(): Promise<void> {
     startPullWorker();
     startMediaJobs();
     // One-time: send Centrifuge the pHash of pictures pushed before intents carried one. A no-op once done.
-    // Then, one-time: re-send slides whose upload failed when the post was pushed. A no-op once done.
-    // DECISION: run one after the other so the two sweeps don't share the rate budget at once.
-    startPhashBackfill(startSlideBackfill);
+    // Recurring: re-send slides whose upload failed, and send Instagram posts held back for having none.
+    startPhashBackfill();
+    startSlideBackfill();
   } catch (err) {
     log(`[Centrifuge] failed to start workers: ${errMessage(err)}`);
   }
 }
 
 /** Stops every worker and forgets the cached handshake. Synced data stays. */
-export function stopCentrifuge(): void {
+export async function stopCentrifuge(): Promise<void> {
   // The endpoint may be changing or going away: a running bootstrap stops after its current account.
   stopBootstrapJob();
-  stopPushWorker();
-  stopPullWorker();
-  stopMediaJobs();
-  stopPhashBackfill();
-  stopSlideBackfill();
+  const stops = [waitForBootstrapJob(), stopPushWorker(), stopPullWorker(), stopMediaJobs(), stopPhashBackfill(), stopSlideBackfill()];
   clearHandshakeCache();
+  await Promise.all(stops);
 }
 
 /** After the settings page saves or removes the endpoint: stop, re-read, start. */
 export async function restartCentrifuge(): Promise<void> {
-  stopCentrifuge();
+  await stopCentrifuge();
   log("[Centrifuge] restarting with new settings");
   await startCentrifuge();
 }

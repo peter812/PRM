@@ -1,18 +1,17 @@
 // Bootstrap steps 1 and 2 (sub-plan 26): load the accounts PRM already holds into Centrifuge.
-import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import {
   centrifugeOutbox,
   instagramHighlights,
   photos,
-  socialAccountHistory,
   socialAccountPosts,
   socialAccounts,
   type SocialAccount,
 } from "@shared/schema";
 import { db } from "../../db";
-import { fetchImageBuffer, getRecentUploadedRef, isStoredImageUrl, keyFromLocation } from "../../prm-s3";
+import { fetchImageBuffer, getRecentUploadedRef, keyFromLocation } from "../../prm-s3";
 import { getImageDimensions, tierOf } from "../../profile-image";
-import { enqueueAccountChanges, enqueueFullAccount, ensureAccountCreated } from "../account-commits";
+import { enqueueFullAccount } from "../account-commits";
 import { migrateAccountTypes } from "../account-types";
 import { isBlocked } from "../blocklist";
 import { type BootstrapStats, startBootstrapStats } from "../bootstrap-stats";
@@ -28,11 +27,12 @@ import { pushNow } from "../push-worker";
 import { mayPushAccount } from "../share";
 import { STATE_KEYS, getState, setState } from "../state";
 import { subscribeAccounts } from "../subscriptions";
+import { enqueueHistory, planHistory, planPictureUrls } from "./history";
 import { BOOTSTRAP_KEYS, type StepContext, type StepResult } from "./types";
 
 const SOURCE = "bootstrap";
 const PAGE = 100;
-const OUTBOX_HIGH_WATER = 500;
+export const OUTBOX_HIGH_WATER = 500;
 const DRAIN_POLL_MS = 5_000;
 const DRAIN_MAX_WAIT_MS = 10 * 60 * 1000;
 /**
@@ -70,57 +70,8 @@ function observedAtOf(row: SocialAccount): Date {
   return row.lastScrapedAt ?? row.createdAt;
 }
 
-interface Picture {
-  url: string;
-  observedAt: Date;
-  /** The local row's current picture (its sha is recorded on the row). */
-  current: boolean;
-}
-
-/**
- * Every picture PRM has kept for the account, oldest first, the current one last. An old picture's
- * observedAt is when PRM first saw it: the change before it, or the account's creation for the first.
- */
-async function picturesOf(tx: DbExec, row: SocialAccount): Promise<Picture[]> {
-  const changes = await tx
-    .select({
-      previousImageUrl: socialAccountHistory.previousImageUrl,
-      detectedAt: socialAccountHistory.detectedAt,
-    })
-    .from(socialAccountHistory)
-    .where(
-      and(
-        eq(socialAccountHistory.socialAccountId, row.id),
-        sql`'image' = ANY(${socialAccountHistory.profileFieldsChanged})`,
-        // DECISION: only pictures this PRM saw itself. Pulled and backfilled rows are Centrifuge's own
-        // history, and re-pushing them stamped with local times could make an old picture look newer.
-        ne(socialAccountHistory.origin, "remote"),
-      ),
-    )
-    .orderBy(asc(socialAccountHistory.detectedAt));
-
-  const out: Picture[] = [];
-  let firstSeen = row.createdAt;
-  for (const c of changes) {
-    if (c.previousImageUrl && isStoredImageUrl(c.previousImageUrl) && !out.some((p) => p.url === c.previousImageUrl)) {
-      out.push({
-        url: c.previousImageUrl,
-        observedAt: firstSeen,
-        current: false,
-      });
-    }
-    firstSeen = c.detectedAt;
-  }
-  if (row.imageUrl && isStoredImageUrl(row.imageUrl)) {
-    const old = out.findIndex((p) => p.url === row.imageUrl);
-    if (old >= 0) out.splice(old, 1);
-    out.push({ url: row.imageUrl, observedAt: firstSeen, current: true });
-  }
-  return out;
-}
-
 interface UploadedPicture {
-  picture: Picture;
+  url: string;
   op: ReturnType<typeof imageMediaOp>;
   sha256: string;
   quality: "lq" | "hq";
@@ -141,11 +92,11 @@ function mimeFromLocation(location: string, ogMetadata?: unknown): string {
  * Uploads each picture's original, every one through `run` (the step's shared transfer limiter).
  * Uses content refs without reading bytes from PRM-S3 when the `photos` row already has dimensions
  * and a PRM-S3 key; falls back to `fetchImageBuffer` otherwise. One that can't be read or uploaded
- * is logged and left out. `uploaded` keeps the pictures' order.
+ * is logged and left out.
  */
 async function uploadPictures(
   accountId: string,
-  pictures: Picture[],
+  urls: string[],
   ctx: StepContext,
   run: Limiter,
   stats: BootstrapStats,
@@ -154,7 +105,6 @@ async function uploadPictures(
     string,
     { widthPx: number | null; heightPx: number | null; perceptualHash: string | null; ogMetadata: unknown }
   >();
-  const urls = pictures.map((p) => p.url);
   if (urls.length > 0) {
     const rows = await db
       .select({
@@ -172,11 +122,11 @@ async function uploadPictures(
   }
 
   const results = await Promise.all(
-    pictures.map((picture) =>
+    urls.map((url) =>
       run(async (): Promise<UploadedPicture | "failed" | null> => {
         try {
-          const photo = photoByUrl.get(picture.url);
-          const key = keyFromLocation(picture.url);
+          const photo = photoByUrl.get(url);
+          const key = keyFromLocation(url);
           const hasDims =
             photo?.widthPx != null && photo.widthPx > 0 && photo?.heightPx != null && photo.heightPx > 0;
           const phash = photo?.perceptualHash ?? undefined;
@@ -187,10 +137,10 @@ async function uploadPictures(
 
           if (key && hasDims) {
             dims = { width: photo.widthPx!, height: photo.heightPx! };
-            mime = mimeFromLocation(picture.url, photo.ogMetadata);
+            mime = mimeFromLocation(url, photo.ogMetadata);
             source = { kind: "stored", key, ref: getRecentUploadedRef(key) };
           } else {
-            const { buffer, mimeType } = await stats.time("s3Read", () => fetchImageBuffer(picture.url));
+            const { buffer, mimeType } = await stats.time("s3Read", () => fetchImageBuffer(url));
             stats.imageRead(buffer.length);
             const measured = getImageDimensions(buffer);
             if (!measured) throw new Error("unreadable image");
@@ -206,7 +156,7 @@ async function uploadPictures(
           );
           if (!up) return null;
           return {
-            picture,
+            url,
             sha256: up.sha256,
             quality,
             op: imageMediaOp({
@@ -220,7 +170,7 @@ async function uploadPictures(
           };
         } catch (err) {
           stats.imageFailed();
-          ctx.log(`[bootstrap] account ${accountId}: picture ${picture.url} not uploaded: ${errMessage(err)}`);
+          ctx.log(`[bootstrap] account ${accountId}: picture ${url} not uploaded: ${errMessage(err)}`);
           return "failed";
         }
       }),
@@ -301,7 +251,6 @@ type Prepared =
   | { kind: "skip" }
   | {
       kind: "send";
-      found: boolean;
       adopted: Awaited<ReturnType<typeof findOnCentrifuge>>;
       uploaded: UploadedPicture[];
       mediaFailed: number;
@@ -324,35 +273,27 @@ async function prepareAccount(
   const checks = await stats.time("accountChecks", async () => {
     if (row.centrifugeId && (await isBlocked(row.centrifugeId))) return null;
     if (!(await mayPushAccount(row.id))) return null;
-    // Already on Centrifuge (or queued) → an observation.
-    return {
-      queued: !!row.centrifugeId || (await hasQueuedCreate(db, row.id)),
-    };
+    return { queued: !!row.centrifugeId || (await hasQueuedCreate(db, row.id)) };
   });
   if (!checks) return { kind: "skip" };
 
-  // Not found yet: look it up before creating a duplicate.
-  let found = checks.queued;
-  let adopted: Awaited<ReturnType<typeof findOnCentrifuge>> = null;
-  if (!found) {
-    adopted = await stats.time("centrifugeLookup", () => findOnCentrifuge(row));
-    found = adopted !== null;
-  }
+  // Not on Centrifuge or queued yet: look it up before creating a duplicate.
+  const adopted = checks.queued ? null : await stats.time("centrifugeLookup", () => findOnCentrifuge(row));
 
-  // A found account only gets its current picture: Centrifuge already has its history.
-  const allPictures = await stats.time("accountChecks", () => picturesOf(db, row));
-  const pictures = found ? allPictures.filter((p) => p.current) : allPictures;
+  // The pictures the history replay will send (commitAccount plans again inside its transaction).
+  const plan = await stats.time("accountChecks", () => planHistory(db, row, observedAtOf(row)));
   const [{ uploaded, failed: mediaFailed }, postMedia] = await Promise.all([
-    uploadPictures(row.id, pictures, ctx, run, stats),
+    uploadPictures(row.id, planPictureUrls(plan), ctx, run, stats),
     preparePostMedia(row.id, run, stats),
   ]);
-  return { kind: "send", found, adopted, uploaded, mediaFailed, postMedia };
+  return { kind: "send", adopted, uploaded, mediaFailed, postMedia };
 }
 
 /**
  * One account, in one transaction that also moves the cursor past it, so a re-run never enqueues it
  * twice. Called in id order, one at a time, with what prepareAccount uploaded; the transaction only
- * writes rows, so it is short.
+ * writes rows, so it is short. In order: the create (from the oldest known state, backdated), every
+ * history row not yet on Centrifuge (bootstrap-steps/history.ts), the current state, posts and highlights.
  */
 async function commitAccount(
   row: SocialAccount,
@@ -363,7 +304,7 @@ async function commitAccount(
     await setState(BOOTSTRAP_KEYS.step2Cursor, row.id);
     return { outcome: "skipped", mediaUp: 0, mediaFailed: 0 };
   }
-  const { found, adopted, uploaded, mediaFailed, postMedia } = prepared;
+  const { adopted, uploaded, mediaFailed, postMedia } = prepared;
 
   const outcome = await db.transaction(async (tx): Promise<Outcome> => {
     if (adopted && !(await adoptFoundAccount(tx, row.id, adopted))) {
@@ -372,34 +313,26 @@ async function commitAccount(
       return "skipped";
     }
 
-    if (found) {
-      await enqueueFullAccount(tx, row.id, SOURCE, observedAtOf(row));
-    } else if (!(await ensureAccountCreated(tx, row.id, SOURCE, observedAtOf(row)))) {
+    const plan = await planHistory(tx, row, observedAtOf(row));
+    const created = await enqueueHistory(tx, row.id, plan, new Map(uploaded.map((u) => [u.url, u.op])));
+    if (created === false) {
       // No protocol type or no identity: the create rule can't be met.
       await setState(BOOTSTRAP_KEYS.step2Cursor, row.id, tx);
       return "skipped";
     }
+    await enqueueFullAccount(tx, row.id, SOURCE, observedAtOf(row));
 
-    for (const u of uploaded) {
-      await enqueueAccountChanges(tx, {
-        localId: row.id,
-        before: {},
-        after: {},
-        extraOps: [u.op],
-        source: SOURCE,
-        observedAt: u.picture.observedAt,
-      });
-      if (u.picture.current) {
-        await tx
-          .update(socialAccounts)
-          .set({ imageSha256: u.sha256, imageQuality: u.quality })
-          .where(eq(socialAccounts.id, row.id));
-      }
+    const current = uploaded.find((u) => u.url === row.imageUrl);
+    if (current) {
+      await tx
+        .update(socialAccounts)
+        .set({ imageSha256: current.sha256, imageQuality: current.quality })
+        .where(eq(socialAccounts.id, row.id));
     }
 
     await enqueuePostsAndHighlights(tx, row.id, postMedia);
     await setState(BOOTSTRAP_KEYS.step2Cursor, row.id, tx);
-    return found ? "observed" : "created";
+    return created === "created" ? "created" : "observed";
   });
 
   if (adopted && outcome !== "skipped") {
@@ -424,7 +357,7 @@ async function commitAccount(
  * Sends what is queued, then waits until the outbox is under the high-water mark. Throws if it stops draining.
  * Returns early when the run is asked to stop: what is queued stays queued, and the push worker sends it.
  */
-async function drainOutbox(shouldStop: () => boolean): Promise<void> {
+export async function drainOutbox(shouldStop: () => boolean): Promise<void> {
   const deadline = Date.now() + DRAIN_MAX_WAIT_MS;
   for (;;) {
     await pushNow();
@@ -502,6 +435,10 @@ export async function runAccountStep(ctx: StepContext): Promise<StepResult> {
           try {
             const prep = await stats.timeLoop("waitingForUploads", () => prepared[i]);
             const r = await stats.timeLoop("committing", () => commitAccount(row, prep, ctx));
+            // One account's history (and the stubs its follower lists name) can be thousands of commits.
+            if ((await outboxSize()).pending >= OUTBOX_HIGH_WATER) {
+              await stats.timeLoop("drainingOutbox", () => drainOutbox(shouldStop));
+            }
             if (r.outcome !== "skipped") stats.accountDone();
             mediaUp += r.mediaUp;
             mediaFailed += r.mediaFailed;

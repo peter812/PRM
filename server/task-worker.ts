@@ -13,6 +13,7 @@ import { classifyMessage, type AutomatedCategory } from "./message-classifier";
 import { log } from "./vite";
 import { queueOsintScansForMeAccount } from "./osint-scan-queue";
 import { runAutomaticImagePassIn, autoPassInImageForSocialAccount } from "./image-pass-in-utils";
+import { runWithConcurrency } from "./utils/concurrency";
 import {
   INSTAGRAM_USER_AGENT,
   getImageDimensions,
@@ -180,8 +181,11 @@ let imageTaskPollTimer: ReturnType<typeof setTimeout> | null = null;
 // skipped until this passes; downloads and the rest keep flowing.
 const COMPUTE_BACKOFF_MS = 30_000;
 let recognitionPausedUntil = 0;
-// Compute answered busy: only that lane waits, briefly.
+// Compute answered busy: only that lane waits, briefly. A task that keeps
+// getting busy (e.g. it runs Compute out of memory every time) fails after this many.
 const COMPUTE_BUSY_BACKOFF_MS = 5_000;
+const MAX_BUSY_RETRIES = 10;
+const busyRetries = new Map<string, number>();
 
 // ── Image task handlers ───────────────────────────────────────────────────────
 
@@ -314,6 +318,7 @@ async function processImageTask(task: ImageTask): Promise<void> {
         throw new Error(`Unknown image task type: ${task.type}`);
     }
 
+    busyRetries.delete(task.id);
     // Re-check cancellation before persisting completed state — a DELETE during execution should win
     const postHandlerTask = await storage.getImageTaskById(task.id);
     if (postHandlerTask?.status === "cancelled") {
@@ -327,7 +332,9 @@ async function processImageTask(task: ImageTask): Promise<void> {
     // Only write failed state if not already cancelled
     const postErrorTask = await storage.getImageTaskById(task.id).catch(() => null);
     if (postErrorTask && postErrorTask.status === "cancelled") return;
-    if (error instanceof ComputeUnreachableError) {
+    // A timeout is this item being too slow, not Compute being down: retrying
+    // would only resend a job Compute is still running, so it fails below.
+    if (error instanceof ComputeUnreachableError && !error.timedOut) {
       // Not the task's fault: hand it back to the queue and try again later.
       recognitionPausedUntil = Date.now() + COMPUTE_BACKOFF_MS;
       log(`[ImageWorker] ${errorMessage} — recognition tasks paused for ${COMPUTE_BACKOFF_MS / 1000}s`);
@@ -335,7 +342,10 @@ async function processImageTask(task: ImageTask): Promise<void> {
       setTimeout(dispatchImageTasks, COMPUTE_BACKOFF_MS);
       return;
     }
-    if (error instanceof ComputeBusyError) {
+    const busyCount = (busyRetries.get(task.id) ?? 0) + 1;
+    busyRetries.delete(task.id);
+    if (error instanceof ComputeBusyError && busyCount < MAX_BUSY_RETRIES) {
+      busyRetries.set(task.id, busyCount);
       const lane = laneOf(task.type);
       lanePausedUntil[lane] = Date.now() + COMPUTE_BUSY_BACKOFF_MS;
       log(`[ImageWorker] ${errorMessage} — ${lane} lane retries in ${COMPUTE_BUSY_BACKOFF_MS / 1000}s`);
@@ -4034,24 +4044,6 @@ async function isTaskCancelled(taskId: string): Promise<boolean> {
   return !task || task.status === "cancelled" || task.status === "failed";
 }
 
-/** Run async work over `items` with at most `concurrency` workers in flight. */
-async function runWithConcurrency<T>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<void>,
-): Promise<void> {
-  if (items.length === 0) return;
-  let nextIndex = 0;
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < items.length) {
-        const index = nextIndex++;
-        await worker(items[index], index);
-      }
-    }),
-  );
-}
 
 /**
  * Migrates profile images to single canonical URLs with ?s= variants (image-sizes-plan.md Phase 3).
@@ -4121,15 +4113,45 @@ async function processMigrateProfileImageTiers(taskId: string): Promise<string> 
     .from(socialAccounts)
     .where(isNotNull(socialAccounts.imageUrl));
 
-  await runWithConcurrency(allAccounts, 6, async (account) => {
-    const photo = await storage.getPhotoByLocation(account.imageUrl!);
-    if (photo?.widthPx == null) return;
-    const isHq = photo.widthPx >= 320;
-    if (account.isHqImage !== isHq) {
-      await db.update(socialAccounts).set({ isHqImage: isHq }).where(eq(socialAccounts.id, account.id));
-      accountsUpdated++;
+  const uniqueAccountImageUrls = Array.from(
+    new Set(allAccounts.map((a) => a.imageUrl).filter((u): u is string => Boolean(u))),
+  );
+  const photoWidthByLocation = new Map<string, number>();
+  const BATCH_SIZE = 5000;
+  for (let i = 0; i < uniqueAccountImageUrls.length; i += BATCH_SIZE) {
+    const chunk = uniqueAccountImageUrls.slice(i, i + BATCH_SIZE);
+    const photoRows = await db
+      .select({ location: photos.location, widthPx: photos.widthPx })
+      .from(photos)
+      .where(and(inArray(photos.location, chunk), isNotNull(photos.widthPx)));
+    for (const row of photoRows) {
+      if (!photoWidthByLocation.has(row.location) && row.widthPx != null) {
+        photoWidthByLocation.set(row.location, row.widthPx);
+      }
     }
-  });
+  }
+
+  const toHqIds: string[] = [];
+  const toNonHqIds: string[] = [];
+  for (const account of allAccounts) {
+    const widthPx = account.imageUrl ? photoWidthByLocation.get(account.imageUrl) : undefined;
+    if (widthPx == null) continue;
+    const isHq = widthPx >= 320;
+    if (account.isHqImage !== isHq) {
+      if (isHq) toHqIds.push(account.id);
+      else toNonHqIds.push(account.id);
+    }
+  }
+  for (let i = 0; i < toHqIds.length; i += BATCH_SIZE) {
+    const chunk = toHqIds.slice(i, i + BATCH_SIZE);
+    await db.update(socialAccounts).set({ isHqImage: true }).where(inArray(socialAccounts.id, chunk));
+    accountsUpdated += chunk.length;
+  }
+  for (let i = 0; i < toNonHqIds.length; i += BATCH_SIZE) {
+    const chunk = toNonHqIds.slice(i, i + BATCH_SIZE);
+    await db.update(socialAccounts).set({ isHqImage: false }).where(inArray(socialAccounts.id, chunk));
+    accountsUpdated += chunk.length;
+  }
 
   if (await isTaskCancelled(taskId)) return JSON.stringify({ cancelled: true });
   await storage.updateTaskProgress(taskId, 50, "Rewriting references in people, groups, and history...");
@@ -4148,36 +4170,39 @@ async function processMigrateProfileImageTiers(taskId: string): Promise<string> 
   }
 
   if (thumbToHqMap.size > 0) {
-    const peopleRows = await db.select({ id: people.id, imageUrl: people.imageUrl }).from(people).where(isNotNull(people.imageUrl));
-    const peopleToUpdate = peopleRows.filter((p) => p.imageUrl && thumbToHqMap.has(p.imageUrl));
-    await runWithConcurrency(peopleToUpdate, 6, async (p) => {
-      await db.update(people).set({ imageUrl: thumbToHqMap.get(p.imageUrl!)! }).where(eq(people.id, p.id));
-      peopleUpdated++;
-    });
+    const thumbEntries = Array.from(thumbToHqMap.entries());
+    for (let i = 0; i < thumbEntries.length; i += BATCH_SIZE) {
+      const chunk = thumbEntries.slice(i, i + BATCH_SIZE);
+      const values = sql.join(chunk.map(([thumbUrl, hqUrl]) => sql`(${thumbUrl}, ${hqUrl})`), sql`, `);
 
-    const groupRows = await db.select({ id: groups.id, imageUrl: groups.imageUrl }).from(groups).where(isNotNull(groups.imageUrl));
-    const groupsToUpdate = groupRows.filter((g) => g.imageUrl && thumbToHqMap.has(g.imageUrl));
-    await runWithConcurrency(groupsToUpdate, 6, async (g) => {
-      await db.update(groups).set({ imageUrl: thumbToHqMap.get(g.imageUrl!)! }).where(eq(groups.id, g.id));
-      groupsUpdated++;
-    });
+      const pRes = await db.execute(sql`
+        UPDATE people p SET image_url = v.hq_url
+        FROM (VALUES ${values}) AS v(thumb_url, hq_url)
+        WHERE p.image_url = v.thumb_url
+      `);
+      peopleUpdated += pRes.rowCount ?? 0;
 
-    const spvRows = await db.select({ id: socialProfileVersions.id, imageUrl: socialProfileVersions.imageUrl }).from(socialProfileVersions).where(isNotNull(socialProfileVersions.imageUrl));
-    const spvToUpdate = spvRows.filter((spv) => spv.imageUrl && thumbToHqMap.has(spv.imageUrl));
-    await runWithConcurrency(spvToUpdate, 6, async (spv) => {
-      await db.update(socialProfileVersions).set({ imageUrl: thumbToHqMap.get(spv.imageUrl!)! }).where(eq(socialProfileVersions.id, spv.id));
-      spvUpdated++;
-    });
+      const gRes = await db.execute(sql`
+        UPDATE groups g SET image_url = v.hq_url
+        FROM (VALUES ${values}) AS v(thumb_url, hq_url)
+        WHERE g.image_url = v.thumb_url
+      `);
+      groupsUpdated += gRes.rowCount ?? 0;
 
-    const historyRows = await db
-      .select({ id: socialAccountHistory.id, previousImageUrl: socialAccountHistory.previousImageUrl })
-      .from(socialAccountHistory)
-      .where(isNotNull(socialAccountHistory.previousImageUrl));
-    const historyToUpdate = historyRows.filter((h) => h.previousImageUrl && thumbToHqMap.has(h.previousImageUrl));
-    await runWithConcurrency(historyToUpdate, 6, async (h) => {
-      await db.update(socialAccountHistory).set({ previousImageUrl: thumbToHqMap.get(h.previousImageUrl!)! }).where(eq(socialAccountHistory.id, h.id));
-      historyUpdated++;
-    });
+      const spvRes = await db.execute(sql`
+        UPDATE social_profile_versions spv SET image_url = v.hq_url
+        FROM (VALUES ${values}) AS v(thumb_url, hq_url)
+        WHERE spv.image_url = v.thumb_url
+      `);
+      spvUpdated += spvRes.rowCount ?? 0;
+
+      const hRes = await db.execute(sql`
+        UPDATE social_account_history h SET previous_image_url = v.hq_url
+        FROM (VALUES ${values}) AS v(thumb_url, hq_url)
+        WHERE h.previous_image_url = v.thumb_url
+      `);
+      historyUpdated += hRes.rowCount ?? 0;
+    }
   }
 
   if (await isTaskCancelled(taskId)) return JSON.stringify({ cancelled: true });

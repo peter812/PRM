@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { formatConnectionString } from "@centrifuge/protocol";
 import { generateKeypair } from "@centrifuge/protocol/node";
+import { isolateEnv } from "../helpers/fake";
 import {
   centrifugeEnabled,
   getCentrifugeConfig,
@@ -8,14 +9,9 @@ import {
 } from "../../server/centrifuge/config";
 
 describe("centrifuge config", () => {
-  const savedEnv = { ...process.env };
+  isolateEnv();
 
   beforeEach(() => {
-    resetCentrifugeConfigForTests();
-  });
-
-  afterEach(() => {
-    process.env = { ...savedEnv };
     resetCentrifugeConfigForTests();
   });
 

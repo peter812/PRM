@@ -2390,7 +2390,7 @@ export function registerRoutes(app: Express) {
       try {
         return await transcribeBuffer(file.buffer, file.mimetype || "audio/webm", file.originalname || "audio.webm", opts);
       } catch (err: any) {
-        if (err instanceof ComputeUnreachableError && /timed out|TimeoutError/i.test(err.message)) {
+        if (err instanceof ComputeUnreachableError && err.timedOut) {
           throw { status: 504, error: "Transcription timed out after 120 seconds." };
         }
         throw { status: 502, error: err.message };

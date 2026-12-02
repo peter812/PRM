@@ -6,10 +6,12 @@
 import path from "path";
 import crypto from "crypto";
 import sharp from "sharp";
+import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notExists, notInArray, or, sql } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
-import { fetchImageBuffer, getComputeImageUrl } from "./prm-s3";
+import { fetchImageBuffer, getComputeImageUrl, getPrmS3Client, normalizePrmS3Key, ObjectMissingError } from "./prm-s3";
+import { bucketForKey } from "./prm-s3-buckets";
 import { facePairDismissals, faces, imageTasks, people, photos, socialAccountPosts, socialAccounts, type Photo } from "@shared/schema";
 import { log } from "./vite";
 import { triggerImageTaskWorker } from "./task-worker";
@@ -20,21 +22,27 @@ import { BAN_FOR_JOB, accountBans, bannedActions } from "./banned-actions";
 import { HQ_MIN_WIDTH, getImageDimensions } from "./profile-image";
 import type { FaceBox } from "@shared/face-box";
 import {
-  markFaceIdentitiesDirty, getLookalikeMinScore, setLookalikeMinScore, lookAlikesFor,
+  markFaceIdentitiesDirty, getLookalikeMinScore, setLookalikeMinScore, lookAlikesFor, lookAlikesForRows,
   getAutoAssignMinScore, setAutoAssignMinScore, AUTO_ASSIGN_MIN_MARGIN, getVerifyMinScore, setVerifyMinScore,
   getHoneypotSettings, setHoneypotSettings, honeypotScoresFor, markHoneypotDirty,
 } from "./face-lookalikes";
+import { invalidateFaceReviewCountsCache } from "./face-review";
 
 /** Spread into every update that decides a face's identity: its cluster and verify suggestions no longer apply (face-clustering-plan.md §1). */
 export const clearedSuggestions = { clusterId: null, verifyPersonfaceUuid: null, verifyScore: null };
 
 // ── Compute connection ────────────────────────────────────────────────────────
 
-/** Compute could not be reached at all (refused, DNS, timeout) — as opposed to it rejecting the item. */
+/**
+ * Compute could not be reached at all (refused, DNS, timeout) — as opposed to it rejecting the item.
+ * `timedOut`: it was reached but this item took longer than the call allows, so retrying it won't help.
+ */
 export class ComputeUnreachableError extends Error {
-  constructor(message: string) {
+  timedOut: boolean;
+  constructor(message: string, timedOut = false) {
     super(message);
     this.name = "ComputeUnreachableError";
+    this.timedOut = timedOut;
   }
 }
 
@@ -81,12 +89,13 @@ export async function computeFetch(pathname: string, body: FormData | object | u
   try {
     response = await fetch(`${conn.apiUrl}${pathname}`, {
       method,
-      headers: { "X-API-Key": conn.apiKey, ...(json ? { "Content-Type": "application/json" } : {}) },
+      // X-Timeout-Ms: Compute skips the job if it can't start before we give up on the answer.
+      headers: { "X-API-Key": conn.apiKey, "X-Timeout-Ms": String(timeoutMs), ...(json ? { "Content-Type": "application/json" } : {}) },
       body: json ? JSON.stringify(body) : body,
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err: any) {
-    throw new ComputeUnreachableError(`Could not reach PRM-Compute at ${conn.apiUrl}: ${err?.message ?? err}`);
+    throw new ComputeUnreachableError(`Could not reach PRM-Compute at ${conn.apiUrl}: ${err?.message ?? err}`, err?.name === "TimeoutError");
   }
   if (response.status === 503) {
     const body = await response.clone().json().catch(() => null);
@@ -154,6 +163,19 @@ export async function runFaceRecognition(photoId: string, { viaUrl = false }: { 
   if (!response.ok) {
     const errBody = await response.text();
     if (!(response.status === 400 && /no faces/i.test(errBody))) {
+      if (imageUrl) {
+        const key = normalizePrmS3Key(photo.location);
+        const exists = await getPrmS3Client()
+          .then(({ client, cfg }) => client.send(new HeadObjectCommand({ Bucket: bucketForKey(cfg, key), Key: key })))
+          .then(() => true)
+          .catch((err: any) => {
+            if (err?.name === "NotFound" || err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+              return false;
+            }
+            return true;
+          });
+        if (!exists) throw new ObjectMissingError(`PRM-S3 object no longer exists: ${key}`);
+      }
       throw new Error(`PRM Compute error: ${errBody}`);
     }
   } else {
@@ -767,13 +789,24 @@ async function runAutoAssign(faceIds?: string[]): Promise<AutoAssignResult> {
   const BATCH = 500;
   for (let i = 0; i < candidates.length; i += BATCH) {
     const batch = candidates.slice(i, i + BATCH);
+    const batchIds = batch.map((c) => c.id);
+    const lookalikeMinScore = Math.min(verifyMin, minScore - AUTO_ASSIGN_MIN_MARGIN);
     // Scoring a margin below the threshold keeps a just-under runner-up in the list, so near ties are seen.
-    const scores = await lookAlikesFor(batch.map((c) => c.id), { minScore: Math.min(verifyMin, minScore - AUTO_ASSIGN_MIN_MARGIN) });
-    // A face a person took out of the honey pot is never routed back into it.
-    const routable = honeypotSettings.auto ? batch.filter((c) => !c.released).map((c) => c.id) : [];
-    const hpScores = routable.length
-      ? await honeypotScoresFor(await db.select({ id: faces.id, embedding: faces.embedding }).from(faces).where(inArray(faces.id, routable)))
-      : new Map<string, number>();
+    let scores: Awaited<ReturnType<typeof lookAlikesFor>>;
+    let hpScores = new Map<string, number>();
+    if (honeypotSettings.auto) {
+      const batchRows = await db
+        .select({ id: faces.id, personfaceUuid: faces.personfaceUuid, embedding: faces.embedding })
+        .from(faces)
+        .where(inArray(faces.id, batchIds));
+      scores = await lookAlikesForRows(batchRows, { minScore: lookalikeMinScore });
+      // A face a person took out of the honey pot is never routed back into it.
+      const releasedIds = new Set(batch.filter((c) => c.released).map((c) => c.id));
+      const routableRows = batchRows.filter((r) => !releasedIds.has(r.id));
+      if (routableRows.length) hpScores = await honeypotScoresFor(routableRows);
+    } else {
+      scores = await lookAlikesFor(batchIds, { minScore: lookalikeMinScore });
+    }
     for (const c of batch) {
       const [top, runnerUp] = scores.get(c.id) ?? [];
       const hp = hpScores.get(c.id);
@@ -841,6 +874,10 @@ async function runAutoAssign(faceIds?: string[]): Promise<AutoAssignResult> {
       `);
     }
   });
+
+  if (picks.length || verify.length || honeypotPicks.length) {
+    invalidateFaceReviewCountsCache();
+  }
 
   const honeypotNote = honeypotSettings.auto ? `, ${honeypotPicks.length} to the honey pot (min ${honeypotSettings.minScore})` : "";
   log(`[FaceAutoAssign] ${picks.length} of ${candidates.length} open faces assigned (min ${minScore}), ${verify.length} to verify (min ${verifyMin})${honeypotNote} in ${Date.now() - startedAt}ms`);

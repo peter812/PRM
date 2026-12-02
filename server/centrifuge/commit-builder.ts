@@ -1,5 +1,5 @@
 // Pure functions that turn PRM rows into commit drafts. No database access.
-import type { Op } from "@centrifuge/protocol";
+import { KNOWN_SOURCES, type CheckScope, type Op } from "@centrifuge/protocol";
 import type { SentNote, SocialAccount } from "@shared/schema";
 import { ACCOUNT_FIELDS, typeIdToSlug } from "./fields-map";
 import type { CommitDraft } from "./outbox";
@@ -11,6 +11,19 @@ export type StoredDraft = CommitDraft & {
   /** social_account_history row the commit came from; the worker fills its commit_hash. */
   historyId?: string;
 };
+
+/** PRM change sources (social_account_history.change_source) mapped onto the protocol's known sources. */
+export function commitSource(source: string): string {
+  switch (source) {
+    case "csv-import":
+      return "xml-import";
+    case "image-pipeline":
+      return "prm-compute";
+    default:
+      // Anything else PRM wrote (the migration's baseline rows say "migration") is bootstrap data.
+      return (KNOWN_SOURCES as readonly string[]).includes(source) ? source : "bootstrap";
+  }
+}
 
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -141,6 +154,21 @@ export function imageMediaOp(p: {
     quality: p.quality,
     ...(p.replaces ? { replaces: p.replaces } : {}),
   };
+}
+
+/**
+ * The `checked` ops for a history row, from its captureScope alone, so the pull side can map them straight
+ * back: both -> followers + following; followers, following, profile, posts -> that scope; none -> no check.
+ * A both/followers/following scrape that also changed profile fields says so with its set ops, not a profile check.
+ */
+export function checkedOps(captureScope: string): Op[] {
+  const scopes: CheckScope[] =
+    captureScope === "both"
+      ? ["followers", "following"]
+      : captureScope === "followers" || captureScope === "following" || captureScope === "profile" || captureScope === "posts"
+        ? [captureScope]
+        : [];
+  return scopes.map((scope) => ({ op: "checked", scope }));
 }
 
 /** B11: upsert rows keyed by note id. */

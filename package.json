@@ -11,12 +11,13 @@
     "db:push": "drizzle-kit push",
     "test": "vitest run",
     "test:watch": "vitest",
-    "centrifuge:bootstrap": "tsx server/centrifuge/bootstrap-cli.ts"
+    "centrifuge:bootstrap": "tsx server/centrifuge/bootstrap-cli.ts",
+    "centrifuge:reset-sync": "tsx server/centrifuge/reset-sync-cli.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.917.0",
     "@aws-sdk/s3-request-presigner": "^3.1135.0",
-    "@centrifuge/protocol": "file:vendor/centrifuge-protocol-0.2.0.tgz",
+    "@centrifuge/protocol": "file:vendor/centrifuge-protocol-0.4.0.tgz",
     "@googlemaps/markerclusterer": "^2.6.2",
     "@hookform/resolvers": "^3.10.0",
     "@maplibre/maplibre-gl-leaflet": "^0.1.4",
@@ -88,6 +89,7 @@
     "tailwind-merge": "^2.6.0",
     "tailwindcss-animate": "^1.0.7",
     "three": "^0.185.1",
+    "undici": "^6.29.1",
     "wouter": "^3.3.5",
     "zod": "^3.24.2"
   },

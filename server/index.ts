@@ -24,7 +24,9 @@ import { rateLimitMiddleware } from "./middleware/rate-limit";
 import { etagMiddleware } from "./middleware/etag-cache";
 import { prmS3DirectMiddleware } from "./middleware/prm-s3-direct";
 import { requestIdMiddleware } from "./middleware/request-id";
+import { installMetadataGuard } from "./utils/ssrf";
 
+installMetadataGuard();
 const app = express();
 
 // Node's requestTimeout is server-wide and raised to an hour below for scan bundles; every

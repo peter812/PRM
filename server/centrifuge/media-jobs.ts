@@ -9,7 +9,14 @@ import {
   type MediaRefsResponse,
   type MediaUrlsResponse,
 } from "@centrifuge/protocol";
-import { centrifugeMediaJobs, photos, socialAccountHistory, socialAccounts } from "@shared/schema";
+import {
+  centrifugeMediaJobs,
+  instagramHighlights,
+  photos,
+  socialAccountHistory,
+  socialAccountPosts,
+  socialAccounts,
+} from "@shared/schema";
 import { db } from "../db";
 import {
   getPrmS3Client,
@@ -31,7 +38,7 @@ import { log } from "../vite";
 import { onPulledImageLocal } from "./analysis/apply";
 import { centrifugeEnabled } from "./config";
 import { attachPulledHighlightCover, attachPulledPostMedia } from "./posts-apply";
-import { CentrifugeHttpError, cfRequest } from "./transport";
+import { CentrifugeHttpError, cfRequest, guardedFetch } from "./transport";
 
 export type MediaTarget =
   /** historyId: a backfilled history row whose previousImageUrl waits on this copy. */
@@ -60,41 +67,51 @@ const POST_DEFER_MS = 5 * 60 * 1000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
+let runningPromise: Promise<void> | null = null;
+let generation = 0;
 /** How many jobs the last runMediaJobsOnce picked up; a full batch means more are waiting. */
 let lastBatchSize = 0;
 
-async function drainMediaJobs(): Promise<void> {
+async function drainMediaJobs(gen: number): Promise<void> {
   const until = Date.now() + DRAIN_BUDGET_MS;
   do {
     await runMediaJobsOnce(BATCH_SIZE);
-  } while (lastBatchSize >= BATCH_SIZE && timer && Date.now() < until);
+  } while (lastBatchSize >= BATCH_SIZE && timer && gen === generation && Date.now() < until);
 }
 
 export function startMediaJobs(): void {
   if (!centrifugeEnabled() || timer) return;
+  const gen = generation;
   timer = setInterval(() => {
-    if (running) return;
+    if (running || gen !== generation) return;
     running = true;
-    void drainMediaJobs()
+    runningPromise = drainMediaJobs(gen)
       .catch((err) => {
         log(`[Centrifuge media] worker error: ${err instanceof Error ? err.message : String(err)}`);
       })
       .finally(() => {
-        running = false;
+        if (gen === generation) {
+          running = false;
+          runningPromise = null;
+        }
       });
   }, LOOP_INTERVAL_MS);
   timer.unref?.();
 }
 
 /** Stops the copy loop (settings page save, remove, or turn off). */
-export function stopMediaJobs(): void {
+export function stopMediaJobs(): Promise<void> {
+  generation += 1;
   if (timer) clearInterval(timer);
   timer = null;
   running = false;
+  const inFlight = runningPromise;
+  runningPromise = null;
+  return inFlight ? inFlight.then(() => undefined, () => undefined) : Promise.resolve();
 }
 
 export function resetMediaJobsForTests(): void {
-  stopMediaJobs();
+  void stopMediaJobs();
   refsUnsupportedUntil = 0;
   ensuredBuckets.clear();
 }
@@ -396,6 +413,33 @@ async function fetchDownloadUrls(shaList: string[]): Promise<Record<string, stri
   return urls;
 }
 
+/** Largest media file the copy loop downloads (matches the upload cap; covers post videos). */
+const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
+
+/** Reads a response body, aborting once it passes `maxBytes` (declared or streamed). */
+async function readCappedBody(resp: Response, maxBytes: number): Promise<Buffer> {
+  const declared = Number(resp.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await resp.body?.cancel().catch(() => undefined);
+    throw new Error(`Download too large: ${declared} bytes exceeds cap of ${maxBytes}`);
+  }
+  if (!resp.body) return Buffer.alloc(0);
+  const reader = resp.body.getReader();
+  const chunks: Buffer[] = [];
+  let seen = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    seen += value.byteLength;
+    if (seen > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`Download too large: exceeded cap of ${maxBytes} bytes`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
 async function acquireMediaForJob(
   job: MediaJobRow,
   target: MediaTarget,
@@ -413,12 +457,21 @@ async function acquireMediaForJob(
     return null;
   }
 
-  const resp = await fetch(downloadUrl, { signal: AbortSignal.timeout(30_000) });
+  const resp = await guardedFetch(downloadUrl, { signal: AbortSignal.timeout(30_000) }, (err) => err as Error);
   if (!resp.ok) {
     await markFailedOrRetry(job.id, job.attempts, `Download failed: HTTP ${resp.status}`);
     return null;
   }
-  const buf = Buffer.from(await resp.arrayBuffer());
+  let buf: Buffer;
+  try {
+    buf = await readCappedBody(resp, MAX_DOWNLOAD_BYTES);
+  } catch (err) {
+    await db
+      .update(centrifugeMediaJobs)
+      .set({ status: "failed", attempts: job.attempts + 1, lastError: err instanceof Error ? err.message : String(err) })
+      .where(eq(centrifugeMediaJobs.id, job.id));
+    return null;
+  }
   const actualSha = createHash("sha256").update(buf).digest("hex");
   if (actualSha !== job.sha256) {
     await db
@@ -453,12 +506,36 @@ async function acquireMediaForJob(
   return { media, downloaded: true };
 }
 
+async function deferJob(jobId: number): Promise<void> {
+  await db
+    .update(centrifugeMediaJobs)
+    .set({ nextAttemptAt: new Date(Date.now() + POST_DEFER_MS) })
+    .where(eq(centrifugeMediaJobs.id, jobId));
+}
+
 async function persistAndAttachMedia(
   job: MediaJobRow,
   target: MediaTarget,
   media: AcquiredMedia,
 ): Promise<boolean> {
   const { location: cdnUrl, widthPx, heightPx, perceptualHash: pHash } = media;
+
+  // The post or highlight may not have been pulled yet: wait for it rather than leave an orphan `photos` row.
+  if (target.kind === "post_media" || target.kind === "highlight_cover") {
+    const [exists] =
+      target.kind === "post_media"
+        ? await db.select({ id: socialAccountPosts.id }).from(socialAccountPosts).where(eq(socialAccountPosts.id, target.postId)).limit(1)
+        : await db
+            .select({ id: instagramHighlights.id })
+            .from(instagramHighlights)
+            .where(eq(instagramHighlights.id, target.highlightId))
+            .limit(1);
+    if (!exists) {
+      await deferJob(job.id);
+      return false;
+    }
+  }
+
   const [photo] = await db
     .insert(photos)
     .values({
@@ -501,10 +578,7 @@ async function persistAndAttachMedia(
       photoId: photo.id,
     });
     if (!attached) {
-      await db
-        .update(centrifugeMediaJobs)
-        .set({ nextAttemptAt: new Date(Date.now() + POST_DEFER_MS) })
-        .where(eq(centrifugeMediaJobs.id, job.id));
+      await deferJob(job.id);
       return false;
     }
   } else if (target.kind === "highlight_cover") {
@@ -515,10 +589,7 @@ async function persistAndAttachMedia(
       photoId: photo.id,
     });
     if (!attached) {
-      await db
-        .update(centrifugeMediaJobs)
-        .set({ nextAttemptAt: new Date(Date.now() + POST_DEFER_MS) })
-        .where(eq(centrifugeMediaJobs.id, job.id));
+      await deferJob(job.id);
       return false;
     }
   }

@@ -32,8 +32,8 @@ import {
 } from "../centrifuge/settings";
 import { STATE_KEYS, setState } from "../centrifuge/state";
 import { getStatus } from "../centrifuge/status";
-import { trackLocally } from "../centrifuge/subscriptions";
-import { CentrifugeHttpError, CentrifugeUnreachableError } from "../centrifuge/transport";
+import { TrackBannedError, trackLocally } from "../centrifuge/subscriptions";
+import { CentrifugeHttpError, CentrifugeUnreachableError, CentrifugeUrlBlockedError } from "../centrifuge/transport";
 
 const pageQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -88,7 +88,7 @@ function requireEditableConfig(_req: Request, res: Response, next: NextFunction)
 }
 
 const mediaUrlsBodySchema = z.object({
-  sha256s: z.array(z.string().regex(/^[0-9a-f]{64}$/i)),
+  sha256s: z.array(z.string().regex(/^[0-9a-f]{64}$/i)).min(1).max(500),
   endpoint: z.enum(["internal", "public"]).optional(),
 });
 
@@ -109,12 +109,12 @@ function handleError(res: Response, err: unknown): void {
     });
     return;
   }
+  console.error("[Centrifuge route error]", err);
   if (err instanceof CentrifugeUnreachableError) {
-    res.status(503).json({ code: "centrifuge_unreachable", message: err.message });
+    res.status(503).json({ code: "centrifuge_unreachable", message: err instanceof CentrifugeUrlBlockedError ? err.message : "Could not reach Centrifuge." });
     return;
   }
-  console.error("[Centrifuge route error]", err);
-  res.status(500).json({ code: "internal_error", message: err instanceof Error ? err.message : "Internal error" });
+  res.status(500).json({ code: "internal_error", message: "Internal error" });
 }
 
 function wrap(handler: (req: Request, res: Response) => Promise<void>) {
@@ -284,11 +284,18 @@ export function registerCentrifugeRoutes(app: Express): void {
         }
         if (err instanceof CentrifugeHttpError) {
           // 401/403 here means the key or instance is wrong, not that the PRM user is signed out.
-          res.json({ ok: false, code: err.code, status: err.status, message: err.message });
+          const safeMessage = err.code.startsWith("HTTP_")
+            ? `Upstream returned HTTP ${err.status}`
+            : err.message;
+          res.json({ ok: false, code: err.code, status: err.status, message: safeMessage });
+          return;
+        }
+        if (err instanceof CentrifugeUrlBlockedError) {
+          res.json({ ok: false, code: "centrifuge_url_blocked", message: err.message });
           return;
         }
         if (err instanceof CentrifugeUnreachableError) {
-          res.json({ ok: false, code: "centrifuge_unreachable", message: err.message });
+          res.json({ ok: false, code: "centrifuge_unreachable", message: "Could not reach the Centrifuge endpoint." });
           return;
         }
         throw err;
@@ -498,8 +505,16 @@ export function registerCentrifugeRoutes(app: Express): void {
     wrap(async (req, res) => {
       const idParsed = uuidSchema.safeParse(req.params.id);
       if (!idParsed.success) return sendValidationError(res, idParsed.error);
-      const localId = await trackLocally(idParsed.data);
-      res.json({ localId });
+      try {
+        const localId = await trackLocally(idParsed.data);
+        res.json({ localId });
+      } catch (err) {
+        if (err instanceof TrackBannedError) {
+          res.status(403).json({ code: "banned", message: "This account is banned on this instance." });
+          return;
+        }
+        throw err;
+      }
     }),
   );
 

@@ -17,9 +17,10 @@ import { pullNow, resetPullWorkerForTests } from "../../../server/centrifuge/pul
 import { clearKeyCache } from "../../../server/centrifuge/verify";
 import type { FakeCentrifuge } from "../../fake-centrifuge";
 import { insertAccount, insertPost, resetDb } from "../../helpers/db";
-import { startFakeAndConfigure } from "../../helpers/fake";
+import { isolateEnv, startFakeAndConfigure } from "../../helpers/fake";
 
 describe("pull: merges and unmerges", () => {
+  isolateEnv();
   let fake: FakeCentrifuge | null = null;
 
   beforeEach(async () => {
@@ -32,8 +33,6 @@ describe("pull: merges and unmerges", () => {
   afterEach(async () => {
     resetPullWorkerForTests();
     clearKeyCache();
-    process.env.CENTRIFUGE_ENABLED = "true";
-    resetCentrifugeConfigForTests();
     if (fake) {
       await fake.close();
       fake = null;

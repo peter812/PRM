@@ -13,7 +13,7 @@ import { clearKeyCache } from "../../server/centrifuge/verify";
 import { afterAccountInsert } from "../../server/centrifuge/writers";
 import type { FakeCentrifuge } from "../fake-centrifuge";
 import { insertAccount, resetDb } from "../helpers/db";
-import { startFakeAndConfigure } from "../helpers/fake";
+import { isolateEnv, startFakeAndConfigure } from "../helpers/fake";
 
 /** A Centrifuge account as the fake serves it. Kept here: importing it from another test file would run that file's tests too. */
 function snapshot(id: string, username: string, headHash: string | null): AccountSnapshot {
@@ -50,11 +50,14 @@ function snapshot(id: string, username: string, headHash: string | null): Accoun
 }
 
 describe("send policy", () => {
+  isolateEnv();
+
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";
     await setState(STATE_KEYS.shareMode, "all");
   });
+
 
   it("the pure rule", () => {
     const pub = { isPrivate: false, centrifugeId: null };
@@ -108,6 +111,7 @@ describe("send policy", () => {
 });
 
 describe("pull policy", () => {
+  isolateEnv();
   let fake: FakeCentrifuge | null = null;
 
   beforeEach(async () => {
@@ -191,6 +195,7 @@ describe("pull policy", () => {
 });
 
 describe("lookup when PRM creates an account", () => {
+  isolateEnv();
   let fake: FakeCentrifuge | null = null;
 
   beforeEach(async () => {

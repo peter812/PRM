@@ -196,15 +196,24 @@ export type LookAlike = { personfaceUuid: string; score: number };
 export async function lookAlikesFor(faceUuids: string[], opts?: { minScore?: number; allowStale?: boolean }): Promise<Map<string, LookAlike[]>> {
   const result = new Map<string, LookAlike[]>();
   if (!faceUuids.length) return result;
-  await ensureCentroids({ allowStale: opts?.allowStale });
-  if (!centroids.size) return result;
-
-  const threshold = opts?.minScore ?? (await getLookalikeMinScore());
   const rows = await db
     .select({ id: faces.id, personfaceUuid: faces.personfaceUuid, embedding: faces.embedding })
     .from(faces)
     .where(inArray(faces.id, faceUuids));
+  return lookAlikesForRows(rows, opts);
+}
 
+/** Same as `lookAlikesFor`, reusing already-fetched `{ id, personfaceUuid, embedding }` rows. */
+export async function lookAlikesForRows(
+  rows: { id: string; personfaceUuid: string | null; embedding: unknown }[],
+  opts?: { minScore?: number; allowStale?: boolean },
+): Promise<Map<string, LookAlike[]>> {
+  const result = new Map<string, LookAlike[]>();
+  if (!rows.length) return result;
+  await ensureCentroids({ allowStale: opts?.allowStale });
+  if (!centroids.size) return result;
+
+  const threshold = opts?.minScore ?? (await getLookalikeMinScore());
   const ownGroups = Array.from(new Set(rows.map((r) => r.personfaceUuid).filter((g): g is string => !!g)));
   const rejected = new Set<string>();
   if (ownGroups.length) {
@@ -254,54 +263,71 @@ function topCentroids(embedding: number[], threshold: number, skip: (group: stri
 // crops of different people have nothing in common worth a centroid.
 
 let honeypotDirty = true;
+let honeypotGeneration = 0;
 let honeypotFaces: Float32Array[] = [];
+let honeypotRebuildPromise: Promise<void> | null = null;
 
 /** Call after faces enter or leave the honey pot as 'manual'. */
 export function markHoneypotDirty(): void {
   honeypotDirty = true;
+  honeypotGeneration++;
+}
+
+async function loadHoneypotFaces(): Promise<void> {
+  const gen = honeypotGeneration;
+  const rows = await db.select({ embedding: faces.embedding }).from(faces).where(sql`${faces.honeypot} = 'manual'`);
+  const next: Float32Array[] = [];
+  for (const r of rows) {
+    const e = r.embedding as number[] | null;
+    if (!Array.isArray(e) || !e.length) continue;
+    let normSq = 0;
+    for (let i = 0; i < e.length; i++) normSq += e[i] * e[i];
+    const norm = Math.sqrt(normSq);
+    if (!norm) continue;
+    const invNorm = 1 / norm;
+    const vec = new Float32Array(e.length);
+    for (let i = 0; i < e.length; i++) vec[i] = e[i] * invNorm;
+    next.push(vec);
+  }
+  honeypotFaces = next;
+  if (gen === honeypotGeneration) {
+    honeypotDirty = false;
+  }
 }
 
 async function ensureHoneypotFaces(): Promise<void> {
   if (!honeypotDirty) return;
-  honeypotDirty = false;
-  try {
-    const rows = await db.select({ embedding: faces.embedding }).from(faces).where(sql`${faces.honeypot} = 'manual'`);
-    const next: Float32Array[] = [];
-    for (const r of rows) {
-      const e = r.embedding as number[] | null;
-      if (!Array.isArray(e) || !e.length) continue;
-      let normSq = 0;
-      for (let i = 0; i < e.length; i++) normSq += e[i] * e[i];
-      const norm = Math.sqrt(normSq);
-      if (!norm) continue;
-      const invNorm = 1 / norm;
-      const vec = new Float32Array(e.length);
-      for (let i = 0; i < e.length; i++) vec[i] = e[i] * invNorm;
-      next.push(vec);
-    }
-    honeypotFaces = next;
-  } catch (err) {
-    honeypotDirty = true;
-    throw err;
+  if (!honeypotRebuildPromise) {
+    honeypotRebuildPromise = loadHoneypotFaces().finally(() => {
+      honeypotRebuildPromise = null;
+    });
   }
+  return honeypotRebuildPromise;
 }
 
 /** Best similarity of each face (by embedding) to any manual honey pot face; faces with none aren't in the map. */
 export async function honeypotScoresFor(rows: { id: string; embedding: unknown }[]): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   await ensureHoneypotFaces();
-  if (!honeypotFaces.length) return result;
+  const hpList = honeypotFaces;
+  if (!hpList.length) return result;
+  let comparisons = 0;
   for (const row of rows) {
     const embedding = row.embedding as number[] | null;
     if (!Array.isArray(embedding) || !embedding.length) continue;
     let best = -1;
-    for (const hp of honeypotFaces) {
+    for (const hp of hpList) {
       if (hp.length !== embedding.length) continue;
       let dot = 0;
       for (let i = 0; i < embedding.length; i++) dot += embedding[i] * hp[i];
       if (dot > best) best = dot;
     }
     if (best > -1) result.set(row.id, best);
+    comparisons += hpList.length;
+    if (comparisons >= 10_000) {
+      comparisons = 0;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   }
   return result;
 }
@@ -321,6 +347,7 @@ let candidatePairsGeneration = 0;
 function invalidateCandidatePairsCache(): void {
   candidatePairsGeneration++;
   cachedCandidatePairs = null;
+  inflightPairsPromise = null;
 }
 
 function sliceCandidatePairs(pairs: LikelySameCandidate[], cachedThreshold: number, threshold: number, limit: number): LikelySameCandidate[] {

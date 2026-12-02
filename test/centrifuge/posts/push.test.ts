@@ -12,6 +12,7 @@ import {
 import { STATE_KEYS, setState } from "../../../server/centrifuge/state";
 import { storage } from "../../../server/storage";
 import { insertAccount, insertPost, resetDb } from "../../helpers/db";
+import { isolateEnv } from "../../helpers/fake";
 
 async function drafts() {
   const rows = await db.select().from(centrifugeOutbox).orderBy(asc(centrifugeOutbox.id));
@@ -19,6 +20,8 @@ async function drafts() {
 }
 
 describe("push: posts and highlights (sub-plan 22)", () => {
+  isolateEnv();
+
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";

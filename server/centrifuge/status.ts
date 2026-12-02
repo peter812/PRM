@@ -69,7 +69,13 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     return { enabled: false };
   }
 
-  const cfg = getCentrifugeConfig();
+  let cfg: ReturnType<typeof getCentrifugeConfig>;
+  try {
+    cfg = getCentrifugeConfig();
+  } catch {
+    // Unusable endpoint: startCentrifuge logged why (once per config change) and started no workers.
+    return { enabled: false };
+  }
 
   let reachable = false;
   try {

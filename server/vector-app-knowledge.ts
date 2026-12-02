@@ -239,7 +239,7 @@ export async function resolveLinksInText(text: string): Promise<{ rawUrl: string
  */
 function isSafeLinkUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) return false;
   if (trimmed.startsWith("/")) {
     return !trimmed.startsWith("//") && !trimmed.startsWith("/\\");
   }
@@ -258,7 +258,10 @@ export function cleanRawLinks(text: string, resolvedLinks: { rawUrl: string; url
   let cleaned = text;
   for (const link of resolvedLinks) {
     const rawPattern = `"${link.rawUrl}"{${link.title}}`;
-    const replacement = isSafeLinkUrl(link.url) ? `[${link.title}](${link.url})` : link.title;
+    // Escape "\" too, or a trailing backslash would escape the closing "]".
+    const safeTitle = link.title.replace(/[\\\[\]]/g, (c) => `\\${c}`);
+    const safeUrl = link.url.trim().replace(/\(/g, "%28").replace(/\)/g, "%29");
+    const replacement = isSafeLinkUrl(link.url) ? `[${safeTitle}](${safeUrl})` : link.title;
     cleaned = cleaned.split(rawPattern).join(replacement);
   }
   return cleaned;

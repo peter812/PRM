@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { mayPushAccount, mayPushStub, shareModeAllows } from "../../../server/centrifuge/share";
 import { STATE_KEYS, setState } from "../../../server/centrifuge/state";
 import { insertAccount, resetDb } from "../../helpers/db";
+import { isolateEnv } from "../../helpers/fake";
 
 describe("share mode", () => {
+  isolateEnv();
+
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";

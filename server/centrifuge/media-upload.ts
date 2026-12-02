@@ -18,7 +18,7 @@ import {
   type MintedContentRef,
 } from "../prm-s3";
 import { bucketForKey } from "../prm-s3-buckets";
-import { CentrifugeHttpError, cfRequest } from "./transport";
+import { CentrifugeHttpError, cfRequest, guardedFetch } from "./transport";
 
 const EXT_BY_MIME: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -90,12 +90,7 @@ async function fetchBufferFromPrmS3(key: string): Promise<Buffer> {
 
 async function putBytes(url: string, headers: Record<string, string>, body: Buffer): Promise<number> {
   const putStart = performance.now();
-  const res = await fetch(url, {
-    method: "PUT",
-    headers,
-    body,
-    signal: AbortSignal.timeout(60_000),
-  });
+  const res = await guardedFetch(url, { method: "PUT", headers, body, signal: AbortSignal.timeout(60_000) }, (err) => err as Error);
   if (!res.ok) throw new Error(`Media upload failed: HTTP ${res.status}`);
   return performance.now() - putStart;
 }

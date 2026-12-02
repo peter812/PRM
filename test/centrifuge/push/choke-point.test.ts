@@ -6,6 +6,7 @@ import type { StoredDraft } from "../../../server/centrifuge/commit-builder";
 import { STATE_KEYS, setState } from "../../../server/centrifuge/state";
 import { applySnapshot, recordAccountProfileChanges } from "../../../server/social-account-history";
 import { insertAccount, resetDb } from "../../helpers/db";
+import { isolateEnv } from "../../helpers/fake";
 
 async function outbox() {
   const rows = await db.select().from(centrifugeOutbox).orderBy(asc(centrifugeOutbox.id));
@@ -13,6 +14,8 @@ async function outbox() {
 }
 
 describe("choke point", () => {
+  isolateEnv();
+
   beforeEach(async () => {
     await resetDb();
     process.env.CENTRIFUGE_ENABLED = "true";
@@ -54,12 +57,46 @@ describe("choke point", () => {
     expect(JSON.stringify(rows.map((r) => r.draft.ops))).not.toContain('"remove"');
   });
 
-  it("an unchanged second snapshot adds no account set commit", async () => {
+  it("an unchanged second snapshot adds one checks-only commit in the row's batch", async () => {
     const acct = await insertAccount({ isPrivate: false });
     await applySnapshot({ socialAccountId: acct.id, scope: "profile", profile: { bio: "hello" }, source: "extension" });
     const first = (await outbox()).length;
-    await applySnapshot({ socialAccountId: acct.id, scope: "profile", profile: { bio: "hello" }, source: "extension" });
-    expect((await outbox()).length).toBe(first);
+    const entry = await applySnapshot({ socialAccountId: acct.id, scope: "profile", profile: { bio: "hello" }, source: "extension" });
+    const added = (await outbox()).slice(first);
+    expect(added).toHaveLength(1);
+    const d = added[0].draft;
+    expect(d.entityType).toBe("social_account");
+    expect(d.isCreate).toBeFalsy();
+    expect(d.ops).toEqual([{ op: "checked", scope: "profile" }]);
+    expect(d.batchId).toBe(entry.batchId);
+    expect(d.historyId).toBe(entry.id);
+    expect(new Date(d.observedAt).getTime()).toBe(new Date(entry.detectedAt).getTime());
+  });
+
+  it("a profile capture sends checked + set ops, batched and dated like its history row", async () => {
+    const acct = await insertAccount({ isPrivate: false });
+    await applySnapshot({ socialAccountId: acct.id, scope: "profile", profile: { bio: "one" }, source: "extension" });
+    const first = (await outbox()).length;
+    const entry = await applySnapshot({ socialAccountId: acct.id, scope: "profile", profile: { bio: "two" }, source: "extension" });
+    const [d] = (await outbox()).slice(first).map((r) => r.draft).filter((d) => d.entityType === "social_account");
+    expect(d.ops).toContainEqual({ op: "checked", scope: "profile" });
+    expect(d.ops).toContainEqual(expect.objectContaining({ op: "set", field: "bio", to: "two" }));
+    expect(d.batchId).toBe(entry.batchId);
+    expect(d.historyId).toBe(entry.id);
+    expect(new Date(d.observedAt).getTime()).toBe(new Date(entry.detectedAt).getTime());
+  });
+
+  it("a both-scope capture checks followers and following", async () => {
+    const acct = await insertAccount({ isPrivate: false });
+    await applySnapshot({ socialAccountId: acct.id, scope: "both", followerIds: [], followingIds: [], source: "extension" });
+    const first = (await outbox()).length;
+    await applySnapshot({ socialAccountId: acct.id, scope: "both", followerIds: [], followingIds: [], source: "extension" });
+    const added = (await outbox()).slice(first).map((r) => r.draft);
+    expect(added).toHaveLength(1);
+    expect(added[0].ops).toEqual([
+      { op: "checked", scope: "followers" },
+      { op: "checked", scope: "following" },
+    ]);
   });
 
   it("origin remote writes history with origin='remote' and no outbox row", async () => {

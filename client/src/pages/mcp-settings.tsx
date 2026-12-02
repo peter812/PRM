@@ -27,6 +27,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { AlertTriangle, Copy, Key, Loader2, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 
@@ -98,9 +99,11 @@ export default function McpSettingsPage() {
     queryKey: ["/api/mcp/settings"],
   });
 
-  const copy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast({ title: "Copied to clipboard" });
+  const { copy: copyToClipboard } = useCopyToClipboard();
+  const copy = async (text: string) => {
+    if (await copyToClipboard(text)) {
+      toast({ title: "Copied to clipboard" });
+    }
   };
 
   const saveMutation = useMutation({
@@ -108,7 +111,8 @@ export default function McpSettingsPage() {
       const res = await apiRequest("POST", "/api/mcp/settings", patch);
       return res.json() as Promise<McpSettings>;
     },
-    onMutate: (patch) => {
+    onMutate: async (patch) => {
+      await queryClient.cancelQueries({ queryKey: ["/api/mcp/settings"] });
       // Optimistic so switches flip immediately.
       const prev = queryClient.getQueryData<McpSettings>(["/api/mcp/settings"]);
       if (prev) {
@@ -124,6 +128,9 @@ export default function McpSettingsPage() {
     onError: (error: Error, _patch, ctx) => {
       if (ctx?.prev) queryClient.setQueryData(["/api/mcp/settings"], ctx.prev);
       toast({ variant: "destructive", title: "Failed to save", description: error.message });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/mcp/settings"] });
     },
   });
 

@@ -1,12 +1,5 @@
-import { and, eq, inArray, or, sql } from "drizzle-orm";
-import type { z } from "zod";
-import {
-  accountSnapshotSchema,
-  mergeResponseSchema,
-  type AccountSnapshot,
-  type MergeResponse,
-  type StoredCommit,
-} from "@centrifuge/protocol";
+import { eq, sql } from "drizzle-orm";
+import type { AccountSnapshot, MergeResponse, StoredCommit } from "@centrifuge/protocol";
 import {
   accountMerges,
   instagramHighlights,
@@ -19,9 +12,13 @@ import { raiseBannedMergedEvent, raiseUnmergeEvent } from "./cf-events";
 import type { DbExec } from "./db-exec";
 import { localHighlightId, localPostId } from "./ids";
 import { matchAccount, resolveReference } from "./match";
-import { cfRequest } from "./transport";
 
-export async function applyRemoteMerge(tx: DbExec, c: StoredCommit): Promise<void> {
+export async function applyRemoteMerge(
+  tx: DbExec,
+  c: StoredCommit,
+  /** Fetched by the pull worker before `tx` opened, when `into` had no local row (no HTTP inside a transaction). */
+  prefetchedIntoSnapshot?: AccountSnapshot | null,
+): Promise<void> {
   const mergeOp = c.ops.find((o) => o.op === "merge");
   if (!mergeOp || mergeOp.op !== "merge") return;
 
@@ -48,12 +45,8 @@ export async function applyRemoteMerge(tx: DbExec, c: StoredCommit): Promise<voi
   }
 
   if (!localB) {
-    const snap = await cfRequest<AccountSnapshot>(
-      "GET",
-      `/v1/accounts/${encodeURIComponent(into)}`,
-      { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
-    );
-    localB = await applySnapshot(tx, snap);
+    if (!prefetchedIntoSnapshot) throw new Error(`no prefetched snapshot for merge target ${into}`);
+    localB = await applySnapshot(tx, prefetchedIntoSnapshot);
     await tx
       .update(socialAccounts)
       .set({ centrifugeSubscribed: true })
@@ -63,23 +56,26 @@ export async function applyRemoteMerge(tx: DbExec, c: StoredCommit): Promise<voi
   await mergeSocialAccounts(localB, localA, { remote: { mergeHash: c.hash }, tx });
 }
 
+export interface PrefetchedUnmergeData {
+  mergeRes: MergeResponse;
+  snapA: AccountSnapshot | null;
+  snapB: AccountSnapshot | null;
+}
+
 export async function applyRemoteUnmerge(
   tx: DbExec,
   c: StoredCommit,
-  toSubscribe?: string[],
+  toSubscribe: string[] | undefined,
+  /** Merge manifest and both snapshots, fetched by the pull worker before `tx` opened. */
+  prefetched: PrefetchedUnmergeData,
 ): Promise<void> {
   const unmergeOp = c.ops.find((o) => o.op === "unmerge");
   if (!unmergeOp || unmergeOp.op !== "unmerge") return;
 
   const { mergeHash } = unmergeOp;
-  const mergeRes = await cfRequest<MergeResponse>(
-    "GET",
-    `/v1/merges/${encodeURIComponent(mergeHash)}`,
-    { schema: mergeResponseSchema as unknown as z.ZodType<MergeResponse> },
-  );
+  const { mergeRes } = prefetched;
 
   const adminUsername = mergeRes.merge.undoneByAdmin ?? "admin";
-  const fromCfId = mergeRes.merge.fromId;
   const intoCfId = mergeRes.merge.intoId;
 
   const [existingMerge] = await tx
@@ -137,8 +133,12 @@ export async function applyRemoteUnmerge(
         for (const fCfId of manifest.edges.followers) {
           followerLocalIds.push(await resolveReference(tx, fCfId));
         }
+        const idList = sql.join(followerLocalIds.map((id) => sql`${id}`), sql`, `);
         await tx.execute(
-          sql`UPDATE social_follows SET followed_id = ${localA} WHERE followed_id = ${localB} AND follower_id IN (${sql.join(followerLocalIds.map((id) => sql`${id}`), sql`, `)})`,
+          sql`DELETE FROM social_follows sf WHERE sf.followed_id = ${localB} AND sf.follower_id IN (${idList}) AND EXISTS (SELECT 1 FROM social_follows existing WHERE existing.follower_id = sf.follower_id AND existing.followed_id = ${localA})`,
+        );
+        await tx.execute(
+          sql`UPDATE social_follows SET followed_id = ${localA} WHERE followed_id = ${localB} AND follower_id IN (${idList})`,
         );
       }
       if (manifest.edges.following.length > 0) {
@@ -146,35 +146,22 @@ export async function applyRemoteUnmerge(
         for (const fCfId of manifest.edges.following) {
           followingLocalIds.push(await resolveReference(tx, fCfId));
         }
+        const idList = sql.join(followingLocalIds.map((id) => sql`${id}`), sql`, `);
         await tx.execute(
-          sql`UPDATE social_follows SET follower_id = ${localA} WHERE follower_id = ${localB} AND followed_id IN (${sql.join(followingLocalIds.map((id) => sql`${id}`), sql`, `)})`,
+          sql`DELETE FROM social_follows sf WHERE sf.follower_id = ${localB} AND sf.followed_id IN (${idList}) AND EXISTS (SELECT 1 FROM social_follows existing WHERE existing.follower_id = ${localA} AND existing.followed_id = sf.followed_id)`,
+        );
+        await tx.execute(
+          sql`UPDATE social_follows SET follower_id = ${localA} WHERE follower_id = ${localB} AND followed_id IN (${idList})`,
         );
       }
+      // When A is in its own edge list, the moves above leave an (A, A) self-follow.
+      await tx.execute(sql`DELETE FROM social_follows WHERE follower_id = ${localA} AND followed_id = ${localA}`);
     }
   }
 
   // Refresh both accounts from Centrifuge so both match Centrifuge.
-  try {
-    const snapA = await cfRequest<AccountSnapshot>(
-      "GET",
-      `/v1/accounts/${encodeURIComponent(fromCfId)}`,
-      { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
-    );
-    await applySnapshot(tx, snapA, { force: true });
-  } catch {
-    // Account snapshot may not exist in minimal test setups
-  }
-
-  try {
-    const snapB = await cfRequest<AccountSnapshot>(
-      "GET",
-      `/v1/accounts/${encodeURIComponent(intoCfId)}`,
-      { schema: accountSnapshotSchema as unknown as z.ZodType<AccountSnapshot> },
-    );
-    await applySnapshot(tx, snapB, { force: true });
-  } catch {
-    // Account snapshot may not exist in minimal test setups
-  }
+  if (prefetched.snapA) await applySnapshot(tx, prefetched.snapA, { force: true });
+  if (prefetched.snapB) await applySnapshot(tx, prefetched.snapB, { force: true });
 
   await raiseUnmergeEvent({
     accountIds: [localA, localB ?? intoCfId],
@@ -192,7 +179,3 @@ export async function applyRemoteUnmerge(
   }
 }
 
-// Re-export unused imports guard
-void and;
-void inArray;
-void or;

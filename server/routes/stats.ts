@@ -271,6 +271,11 @@ export function registerRoutes(app: Express) {
     const from = new Date(String(req.query.from));
     const to = new Date(String(req.query.to));
     if (isNaN(from.getTime()) || isNaN(to.getTime())) return res.status(400).json({ error: "from and to must be dates" });
+    if (from >= to) return res.status(400).json({ error: "from must be before to" });
+    const MAX_INSTAGRAM_RUNS_SPAN_MS = 366 * 24 * 60 * 60 * 1000;
+    if (to.getTime() - from.getTime() > MAX_INSTAGRAM_RUNS_SPAN_MS) {
+      return res.status(400).json({ error: "Date range cannot exceed 366 days" });
+    }
     try {
       const runs: InstagramRun[] = await db
         .select({ kind: sql<InstagramRun["kind"]>`${storyScrapeRuns.kind}`, startedAt: storyScrapeRuns.startedAt })

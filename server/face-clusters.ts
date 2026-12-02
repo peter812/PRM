@@ -290,17 +290,20 @@ async function clusterSuggestions(ids: string[]): Promise<Map<string, { suggesti
   const out = new Map<string, { suggestions: ClusterSuggestion[]; banner: ClusterBanner | null }>();
   if (!ids.length) return out;
   const faceRows = (await db.execute<{ cluster: string; photoId: string | null; totalFaces: number }>(sql`
-    SELECT cluster, photo_id AS "photoId", total_faces AS "totalFaces"
-    FROM (
-      SELECT
-        cluster_id AS cluster,
-        photo_id,
-        COUNT(*) OVER (PARTITION BY cluster_id)::int AS total_faces,
-        ROW_NUMBER() OVER (PARTITION BY cluster_id ORDER BY id) AS rn
+    WITH counts AS (
+      SELECT cluster_id AS cluster, COUNT(*)::int AS total_faces
       FROM faces
       WHERE ${inArray(faces.clusterId, ids)}
-    ) sub
-    WHERE rn <= 6
+      GROUP BY cluster_id
+    ),
+    distinct_photos AS (
+      SELECT DISTINCT cluster_id AS cluster, photo_id
+      FROM faces
+      WHERE ${inArray(faces.clusterId, ids)} AND photo_id IS NOT NULL
+    )
+    SELECT c.cluster, dp.photo_id AS "photoId", c.total_faces AS "totalFaces"
+    FROM counts c
+    LEFT JOIN distinct_photos dp ON dp.cluster = c.cluster
   `)).rows;
   const clusterPhotosById = new Map<string, string[]>();
   const clusterSizeById = new Map<string, number>();
@@ -314,7 +317,7 @@ async function clusterSuggestions(ids: string[]): Promise<Map<string, { suggesti
       list = [];
       clusterPhotosById.set(r.cluster, list);
     }
-    if (!list.includes(r.photoId)) list.push(r.photoId);
+    list.push(r.photoId);
   }
   const photoIds = Array.from(photoIdSet);
   const photoRows = photoIds.length
