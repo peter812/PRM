@@ -10,21 +10,15 @@ import {
   accountSearchQuerySchema,
   alertsQuerySchema,
   canonicalize,
-  claimRequestSchema,
-  lookupRequestSchema,
   mediaRefsRequestSchema,
   mediaUrlsRequestSchema,
   pullQuerySchema,
   pushRequestSchema,
-  releaseRequestSchema,
-  staleQuerySchema,
   subscribeRequestSchema,
   unsignedAlertFields,
   uploadIntentRequestSchema,
   type AccountSnapshot,
   type Alert,
-  type AnalysisCurrent,
-  type ClaimInfo,
   type Commit,
   type HandshakeResponse,
   type MediaRefsResponse,
@@ -92,8 +86,6 @@ export interface FakeCentrifuge {
   injectAlert(a: Omit<Alert, "id" | "signature" | "createdAt">, opts?: { signature?: string }): Alert;
   /** Abruptly drops all active SSE client connections mid-stream to test reconnects. */
   dropSseClients(): void;
-  analysis: Map<string, AnalysisCurrent>;
-  claims: Map<string, ClaimInfo>;
   media: Map<string, Buffer>;
   mediaMeta: Map<string, FakeMediaMeta>;
   mediaRefs: Map<string, FakeMediaRef | null>;
@@ -154,8 +146,6 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
   const subscriptions = new Set<string>();
   const accounts = new Map<string, AccountSnapshot>();
   const merges = new Map<string, MergeResponse>();
-  const analysis = new Map<string, AnalysisCurrent>();
-  const claims = new Map<string, ClaimInfo>();
   const media = new Map<string, Buffer>();
   const mediaMeta = new Map<string, FakeMediaMeta>();
   const mediaRefs = new Map<string, FakeMediaRef | null>();
@@ -464,11 +454,9 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
   v1.get("/accounts/:id/commits", (req, res) => {
     const parsed = accountCommitsQuerySchema.safeParse(req.query);
     if (!parsed.success) return sendError(res, 400, "invalid_query", "Invalid account commits query", parsed.error.flatten());
-    const { includeAnalysis, limit, cursor } = parsed.data;
+    const { limit, cursor } = parsed.data;
     const id = req.params.id;
-    const matched = commits.filter(
-      (c) => (c.accountId === id || c.entityId === id) && (includeAnalysis || c.entityType !== "analysis"),
-    );
+    const matched = commits.filter((c) => c.accountId === id || c.entityId === id);
     res.json(paginate(matched, limit, cursor));
   });
 
@@ -566,69 +554,6 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
     res.json({ refs });
   });
 
-  v1.post("/analysis/lookup", (req, res) => {
-    const parsed = lookupRequestSchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, "invalid_request", "Invalid analysis lookup", parsed.error.flatten());
-    const { targets, kinds } = parsed.data;
-    const now = Date.now();
-    const results = Array.from(analysis.values()).filter(
-      (a) => kinds.includes(a.kind) && (targets.includes(`${a.targetType}:${a.targetId}` as never) || targets.includes(a.targetId as never)),
-    );
-    const activeClaims = Array.from(claims.values()).filter(
-      (c) => kinds.includes(c.kind) && targets.includes(c.target) && new Date(c.expiresAt).getTime() > now,
-    );
-    res.json({ results, claims: activeClaims });
-  });
-
-  v1.post("/analysis/claim", (req: RawBodyRequest, res) => {
-    const parsed = claimRequestSchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, "invalid_request", "Invalid analysis claim", parsed.error.flatten());
-    const { target, kind, leaseMinutes } = parsed.data;
-    const key = `${target}|${kind}`;
-    const existingResult = analysis.get(key);
-    if (existingResult) return res.json({ status: "exists", result: existingResult });
-    const existingClaim = claims.get(key);
-    if (existingClaim && new Date(existingClaim.expiresAt).getTime() > Date.now()) {
-      return res.json({ status: "taken", claim: existingClaim });
-    }
-    const expiresAt = new Date(Date.now() + leaseMinutes * 60_000).toISOString();
-    claims.set(key, {
-      target,
-      kind,
-      instanceUuid: req.callerUuid!,
-      nickname: req.callerNickname!,
-      expiresAt,
-    });
-    res.json({ status: "claimed", expiresAt });
-  });
-
-  v1.delete("/analysis/claim", (req, res) => {
-    const parsed = releaseRequestSchema.safeParse(req.body);
-    if (!parsed.success) return sendError(res, 400, "invalid_request", "Invalid release claim", parsed.error.flatten());
-    claims.delete(`${parsed.data.target}|${parsed.data.kind}`);
-    res.json({ ok: true });
-  });
-
-  v1.get("/analysis/stale", (req, res) => {
-    const parsed = staleQuerySchema.safeParse(req.query);
-    if (!parsed.success) return sendError(res, 400, "invalid_query", "Invalid stale query", parsed.error.flatten());
-    const { kind, limit } = parsed.data;
-    const items = Array.from(analysis.values())
-      .filter((a) => a.isStale && (!kind || a.kind === kind))
-      .slice(0, limit)
-      .map((a) => ({
-        target: `${a.targetType}:${a.targetId}`,
-        kind: a.kind,
-        reason: "stale" as const,
-        since: a.updatedAt,
-      }));
-    res.json({ items });
-  });
-
-  v1.get("/analysis/:id/history", (_req, res) => {
-    res.json({ results: [] });
-  });
-
   v1.get("/instances/:uuid/keys", (req, res) => {
     const entry = knownInstances.get(req.params.uuid);
     if (!entry) return sendError(res, 404, "not_found", "Instance not found");
@@ -657,8 +582,6 @@ export async function startFakeCentrifuge(): Promise<FakeCentrifuge> {
     accounts,
     merges,
     handshake,
-    analysis,
-    claims,
     media,
     mediaMeta,
     mediaRefs,

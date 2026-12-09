@@ -1,4 +1,4 @@
-// Bootstrap step 6: every stored follower and following list. Step 2 sends only the follower changes history
+// Bootstrap step 5: every stored follower and following list. Step 2 sends only the follower changes history
 // rows record, and most edges (imports, story viewers) have none, so the lists themselves go here. Runs after
 // step 2, so the accounts already exist. Centrifuge keeps edges newest-wins by observedAt, so each edge is
 // dated when PRM first saw it, and an edge sent from both of its accounts is stored once.
@@ -55,15 +55,15 @@ async function enqueueAccountFollows(localId: string): Promise<number> {
         batchId: randomUUID(),
       });
     }
-    await setState(BOOTSTRAP_KEYS.step6Cursor, localId, tx);
+    await setState(BOOTSTRAP_KEYS.step5Cursor, localId, tx);
     return days.size;
   });
 }
 
 export async function runFollowsStep(ctx: StepContext): Promise<StepResult> {
-  const result: StepResult = { step: 6, done: 0, skipped: 0, failed: 0, notes: [] };
+  const result: StepResult = { step: 5, done: 0, skipped: 0, failed: 0, notes: [] };
   const shouldStop = ctx.shouldStop ?? (() => false);
-  let cursor = (await getState(BOOTSTRAP_KEYS.step6Cursor)) ?? "";
+  let cursor = (await getState(BOOTSTRAP_KEYS.step5Cursor)) ?? "";
   const count = async (upTo?: string) =>
     (
       await db
@@ -90,7 +90,7 @@ export async function runFollowsStep(ctx: StepContext): Promise<StepResult> {
       if (shouldStop()) {
         result.stopped = true;
         await ctx.onProgress(seen, total);
-        ctx.log(`[bootstrap] step 6: stopped after ${seen}/${total} accounts`);
+        ctx.log(`[bootstrap] step 5: stopped after ${seen}/${total} accounts`);
         return result;
       }
       try {
@@ -98,8 +98,8 @@ export async function runFollowsStep(ctx: StepContext): Promise<StepResult> {
         result.done += 1;
       } catch (err) {
         result.failed += 1;
-        ctx.log(`[bootstrap] step 6: ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
-        await setState(BOOTSTRAP_KEYS.step6Cursor, id);
+        ctx.log(`[bootstrap] step 5: ${id} failed: ${err instanceof Error ? err.message : String(err)}`);
+        await setState(BOOTSTRAP_KEYS.step5Cursor, id);
       }
       cursor = id;
       seen += 1;
@@ -109,8 +109,8 @@ export async function runFollowsStep(ctx: StepContext): Promise<StepResult> {
   }
 
   await drainOutbox(shouldStop);
-  await setState(BOOTSTRAP_KEYS.step6Done, new Date().toISOString());
+  await setState(BOOTSTRAP_KEYS.step5Done, new Date().toISOString());
   result.notes.push(`${batches} follow batches`);
-  ctx.log(`[bootstrap] step 6: ${result.done} accounts, ${batches} follow batches, ${result.failed} failed`);
+  ctx.log(`[bootstrap] step 5: ${result.done} accounts, ${batches} follow batches, ${result.failed} failed`);
   return result;
 }

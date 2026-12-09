@@ -11,17 +11,18 @@ export const SEARCH_SOURCES = [
   "stories",
   "photos",
   "messages",
+  "instagramNotes",
   "dailyNotes",
   "chats",
 ] as const;
 export type SearchSource = (typeof SEARCH_SOURCES)[number];
 
 /** Result rows, in the order the page shows them. */
-export const SEARCH_ROWS = ["people", "accounts", "media", "interactions", "messages", "dailyNotes", "chats"] as const;
+export const SEARCH_ROWS = ["people", "accounts", "media", "interactions", "messages", "instagramNotes", "dailyNotes", "chats"] as const;
 export type SearchRow = (typeof SEARCH_ROWS)[number];
 
 /** Rows an account filter can narrow; the rest are hidden while one is set. */
-export const ACCOUNT_FILTER_ROWS: SearchRow[] = ["accounts", "media", "messages"];
+export const ACCOUNT_FILTER_ROWS: SearchRow[] = ["accounts", "media", "messages", "instagramNotes"];
 
 export type PersonMatch = {
   kind: "field" | "note" | "account" | "semantic";
@@ -81,6 +82,19 @@ export type MessageHit = {
   date: string | null;
 };
 
+/** An Instagram inbox note (social_accounts.sent_notes), matched on its text or song. */
+export type InstagramNoteHit = {
+  /** The note's Instagram id. */
+  id: string;
+  text: string;
+  song: { title: string; artist: string } | null;
+  date: string | null;
+  accountId: string;
+  username: string;
+  imageUrl: string | null;
+  ownerName: string | null;
+};
+
 export type DailyNoteHit = { id: string; title: string; snippet: string; date: string | null };
 export type ChatHit = { id: string; title: string; snippet: string; date: string | null };
 
@@ -90,6 +104,7 @@ export type SearchRows = {
   media: MediaHit[];
   interactions: InteractionHit[];
   messages: MessageHit[];
+  instagramNotes: InstagramNoteHit[];
   dailyNotes: DailyNoteHit[];
   chats: ChatHit[];
 };

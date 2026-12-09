@@ -3,12 +3,12 @@ import { pruneAutoBackups } from "./backup-scheduler";
 import { db, pool } from "./db";
 import { legacyHqImageUrls, legacyProfileImagesPending } from "./db-init";
 import { syncEntityInBackground } from "./vector-universal";
-import { uploadImage, uploadMedia, listPrmS3ObjectKeys, copyPrmS3ObjectInPlace, isPrmS3VariantBaked, deleteImageFromPrmS3, getPrmS3Client, getPrmS3BackupStatus, cancelPrmS3Backup } from "./prm-s3";
+import { uploadImage, uploadMedia, uploadFile, listPrmS3ObjectKeys, copyPrmS3ObjectInPlace, isPrmS3VariantBaked, deleteImageFromPrmS3, getPrmS3Client, getPrmS3BackupStatus, cancelPrmS3Backup } from "./prm-s3";
 import { bucketForKey } from "./prm-s3-buckets";
 import { CopyObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import AdmZip from "adm-zip";
 import { loadThreadFolder, type ParsedThread, type ParsedMessage, type ParsedMedia } from "./instagram-dm-import";
-import { parseSmsBackupStream } from "./sms-import";
+import { parseSmsBackupStream, type ParsedSmsMedia } from "./sms-import";
 import { classifyMessage, type AutomatedCategory } from "./message-classifier";
 import { log } from "./vite";
 import { queueOsintScansForMeAccount } from "./osint-scan-queue";
@@ -117,7 +117,6 @@ import {
   socialAccountDailyStats,
   accountMerges,
   centrifugeBlocklist,
-  centrifugeAnalysisHistory,
   type SocialAccountHistoryDelta,
   type ImageTask,
   type InsertImageTask,
@@ -152,7 +151,7 @@ import {
 } from "./xml-utils";
 import { centrifugeEnabled } from "./centrifuge/config";
 import { afterAccountUpdate, afterAccountUpdateById, readAccountRow } from "./centrifuge/writers";
-import { runFaceRecognition, rescanPhotoFaces, resyncFaceIndex, runOcr, transcribeVideo, ComputeUnreachableError, ComputeBusyError, RECOGNITION_TASK_TYPES, JOB_TASK_TYPE, getComputeLanes, COMPUTE_LANE_DEFAULTS, enqueueAutoRecognition } from "./recognition";
+import { runFaceRecognition, rescanPhotoFaces, resyncFaceIndex, runOcr, transcribeVideo, transcribeMessageAttachment, type MessageMediaRef, ComputeUnreachableError, ComputeBusyError, RECOGNITION_TASK_TYPES, JOB_TASK_TYPE, getComputeLanes, COMPUTE_LANE_DEFAULTS, enqueueAutoRecognition } from "./recognition";
 
 const POLL_INTERVAL_MS = 60_000;
 const IMAGE_DOWNLOAD_DELAY_MS = 1_000;
@@ -262,8 +261,12 @@ async function processAnalyzeImgOcr(imageTaskId: string, payload: { photoId?: st
   return JSON.stringify({ photoId: payload.photoId, lines: result?.lines?.length ?? 0, chars: text.length });
 }
 
-async function processTranscribeVideo(imageTaskId: string, payload: { postId?: string }): Promise<string> {
-  if (!payload.postId) throw new Error("postId is required");
+async function processTranscribeVideo(imageTaskId: string, payload: { postId?: string; messageId?: string; url?: string }): Promise<string> {
+  if (payload.messageId && payload.url) {
+    const transcript = await transcribeMessageAttachment(payload.messageId, payload.url);
+    return JSON.stringify({ messageId: payload.messageId, chars: transcript.text.length, language: transcript.language, segments: transcript.segments.length });
+  }
+  if (!payload.postId) throw new Error("postId or messageId + url is required");
   const transcript = await transcribeVideo(payload.postId);
   return JSON.stringify({ postId: payload.postId, chars: transcript.text.length, language: transcript.language, segments: transcript.segments.length });
 }
@@ -703,7 +706,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     allDailyStats,
     allAccountMerges,
     allBlocklist,
-    allAnalysisHistory,
   ] = await Promise.all([
     db.select().from(events).orderBy(events.createdAt),
     db.select().from(instagramHighlights),
@@ -712,7 +714,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     db.select().from(socialAccountDailyStats),
     db.select().from(accountMerges),
     db.select().from(centrifugeBlocklist),
-    db.select().from(centrifugeAnalysisHistory),
   ]);
 
   const user = allUsers[0];
@@ -1217,7 +1218,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
     chunks.push(`      ${xmlTag("height_px", photo.heightPx)}\n`);
     chunks.push(`      ${xmlTag("perceptual_hash", photo.perceptualHash || "")}\n`);
     chunks.push(`      ${xmlTag("s3_key", photo.s3Key)}\n`);
-    chunks.push(`      ${xmlJsonTag("centrifuge_analysis", photo.centrifugeAnalysis)}\n`);
     chunks.push(`      ${xmlTag("image_description_model", photo.imageDescriptionModel)}\n`);
     chunks.push(`      ${xmlTag("ocr_model", photo.ocrModel)}\n`);
     chunks.push(`      ${xmlTag("metadata_model", photo.metadataModel)}\n`);
@@ -1256,8 +1256,8 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
       chunks.push(`      ${xmlTag("honeypot", face.honeypot)}\n`);
       chunks.push(`      ${xmlTag("honeypot_at", face.honeypotAt)}\n`);
       chunks.push(`      ${xmlTag("honeypot_score", face.honeypotScore)}\n`);
-      chunks.push(`      ${xmlTag("centrifuge_analysis_id", face.centrifugeAnalysisId)}\n`);
       chunks.push(`      ${xmlTag("face_index", face.faceIndex)}\n`);
+      chunks.push(`      ${xmlTag("model", face.model)}\n`);
       chunks.push("    </face_entry>\n");
     }
     await chunks.flushIfNeeded();
@@ -1814,25 +1814,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
   }
   chunks.push("  </centrifuge_blocklist>\n");
 
-  // ── Centrifuge analysis history ──
-  chunks.push("  <centrifuge_analysis_history>\n");
-  for (const a of allAnalysisHistory) {
-    chunks.push("    <analysis_entry>\n");
-    chunks.push(`      ${xmlTag("id", a.id)}\n`);
-    chunks.push(`      ${xmlTag("target", a.target)}\n`);
-    chunks.push(`      ${xmlTag("kind", a.kind)}\n`);
-    chunks.push(`      ${xmlTag("commit_hash", a.commitHash)}\n`);
-    chunks.push(`      ${xmlTag("based_on", a.basedOn)}\n`);
-    chunks.push(`      ${xmlTag("model", a.model)}\n`);
-    chunks.push(`      ${xmlTag("author_instance", a.authorInstance)}\n`);
-    chunks.push(`      ${xmlTag("author_nickname", a.authorNickname)}\n`);
-    chunks.push(`      ${xmlJsonTag("result", a.result)}\n`);
-    chunks.push(`      ${xmlTag("accepted_at", a.acceptedAt)}\n`);
-    chunks.push(`      ${xmlTag("is_own", a.isOwn)}\n`);
-    chunks.push("    </analysis_entry>\n");
-  }
-  chunks.push("  </centrifuge_analysis_history>\n");
-
   if (includeHistory) {
     await onProgress?.(90, "Exporting account history & network changes…");
 
@@ -1876,9 +1857,6 @@ async function generateExportXml(chunks: XmlFileWriter, options: {
       chunks.push(`      ${xmlTag("commit_hash", h.commitHash)}\n`);
       chunks.push(`      ${xmlTag("author_instance", h.authorInstance)}\n`);
       chunks.push(`      ${xmlTag("author_nickname", h.authorNickname)}\n`);
-      chunks.push(`      ${xmlTag("is_analysis", h.isAnalysis)}\n`);
-      chunks.push(`      ${xmlTag("analysis_kind", h.analysisKind)}\n`);
-      chunks.push(`      ${xmlTag("analysis_model", h.analysisModel)}\n`);
       chunks.push("    </history_entry>\n");
     }
     chunks.push("  </social_account_history>\n");
@@ -2071,7 +2049,6 @@ export async function executeImportXml(
     socialAccountDailyStats: 0,
     accountMerges: 0,
     centrifugeBlocklist: 0,
-    centrifugeAnalysisHistory: 0,
   };
   const skippedCounts: Record<string, number> = {
     relationshipTypes: 0,
@@ -2338,7 +2315,6 @@ export async function executeImportXml(
       heightPx: parseOptInt(block, "height_px"),
       perceptualHash: parseOptStr(block, "perceptual_hash"),
       s3Key: parseOptStr(block, "s3_key"),
-      centrifugeAnalysis: parseOptJson<Record<string, string>>(block, "centrifuge_analysis", {}),
       imageDescriptionModel: parseOptStr(block, "image_description_model"),
       ocrModel: parseOptStr(block, "ocr_model"),
       metadataModel: parseOptStr(block, "metadata_model"),
@@ -3171,8 +3147,8 @@ export async function executeImportXml(
       honeypot: parseOptStr(block, "honeypot"),
       honeypotAt: parseOptDate(block, "honeypot_at"),
       honeypotScore: parseOptFloat(block, "honeypot_score"),
-      centrifugeAnalysisId: parseOptStr(block, "centrifuge_analysis_id"),
       faceIndex: parseOptInt(block, "face_index"),
+      model: parseOptStr(block, "model"),
     });
   }
   importedCounts.faces += await insertBatchWithFallback(faces, facesBatch, "faces");
@@ -3733,36 +3709,6 @@ export async function executeImportXml(
   }
   importedCounts.centrifugeBlocklist += await insertBatchWithFallback(centrifugeBlocklist, blocklistBatch, "centrifuge_blocklist");
 
-  // ── Centrifuge analysis history ──
-  const analysisBatch: (typeof centrifugeAnalysisHistory.$inferInsert)[] = [];
-  for (const block of sectionEntries(xml, "centrifuge_analysis_history", "analysis_entry")) {
-    const id = unescapeXml(parseXmlTag("id", block));
-    const target = unescapeXml(parseXmlTag("target", block));
-    const kind = unescapeXml(parseXmlTag("kind", block));
-    const commitHash = unescapeXml(parseXmlTag("commit_hash", block));
-    const result = parseOptJson<any>(block, "result", null);
-    const acceptedAt = parseOptDate(block, "accepted_at");
-    if (!id || !target || !kind || !commitHash || result == null || !acceptedAt) continue;
-    analysisBatch.push({
-      id,
-      target,
-      kind,
-      commitHash,
-      basedOn: parseOptStr(block, "based_on") ?? "",
-      model: parseOptStr(block, "model") ?? "",
-      authorInstance: parseOptStr(block, "author_instance"),
-      authorNickname: parseOptStr(block, "author_nickname"),
-      result,
-      acceptedAt,
-      isOwn: parseOptBool(block, "is_own", false),
-    });
-  }
-  importedCounts.centrifugeAnalysisHistory += await insertBatchWithFallback(
-    centrifugeAnalysisHistory,
-    analysisBatch,
-    "centrifuge_analysis_history"
-  );
-
   await onProgress?.(88, "Importing follow graph & history…");
 
   // ── Social follows (explicit <social_follows> section + edges from <social_account> and <social_network_snapshot>) ──
@@ -3881,9 +3827,6 @@ export async function executeImportXml(
         commitHash: parseOptStr(block, "commit_hash"),
         authorInstance: parseOptStr(block, "author_instance"),
         authorNickname: parseOptStr(block, "author_nickname"),
-        isAnalysis: parseOptBool(block, "is_analysis", false),
-        analysisKind: parseOptStr(block, "analysis_kind"),
-        analysisModel: parseOptStr(block, "analysis_model"),
       });
     }
     importedCounts.socialAccountHistory += await insertBatchWithFallback(
@@ -4817,6 +4760,7 @@ async function importOneDmThread(
 
   const existingExternalIds = await storage.getMessageExternalIds(conversation.id);
   const importedPhotoIds: string[] = [];
+  const importedMedia: MessageMediaRef[] = [];
 
   const total = parsed.messages.length;
   for (let i = 0; i < total; i++) {
@@ -4950,6 +4894,7 @@ async function importOneDmThread(
         const buffer = await fs.promises.readFile(filePath);
         const mimeType = mediaMimeForFile(media.kind, filePath);
         const url = await uploadMedia(buffer, path.basename(filePath), mimeType);
+        importedMedia.push({ messageId: message.id, url });
         attachments.push({
           type: media.kind,
           url,
@@ -4982,7 +4927,9 @@ async function importOneDmThread(
     },
   });
 
-  if (importedPhotoIds.length) await enqueueAutoRecognition({ kind: "message", photoIds: importedPhotoIds });
+  if (importedPhotoIds.length || importedMedia.length) {
+    await enqueueAutoRecognition({ kind: "message", photoIds: importedPhotoIds, messageMedia: importedMedia });
+  }
 
   return summary;
 }
@@ -5386,12 +5333,30 @@ export async function processImportSms(
   payload: {
     xmlPath: string;
     rootPersonId: string;
+    /** Optional ISO bounds; messages outside them are skipped */
+    dateFrom?: string;
+    dateTo?: string;
     options?: ImportDmOptions;
+    /** Set when xmlPath is in local-import/sms rather than a temp upload */
+    localFile?: { deleteOnComplete: boolean };
   }
 ): Promise<string> {
-  const { xmlPath, rootPersonId, options = {} } = payload;
+  const { xmlPath, rootPersonId, options = {}, localFile } = payload;
+  const importMedia = options.importMedia !== false;
+  // Temp uploads are always removed; a local file only after a successful
+  // import when asked, so a failed or cancelled run can be retried.
+  let succeeded = false;
+  const fromMs = payload.dateFrom ? Date.parse(payload.dateFrom) : -Infinity;
+  const toMs = payload.dateTo ? Date.parse(payload.dateTo) : Infinity;
+  const inRange = (sentAt: Date) => sentAt.getTime() >= fromMs && sentAt.getTime() <= toMs;
+  // Attachments are decoded here while the XML streams, so they never sit in memory
+  const mediaDir = path.join(os.tmpdir(), `prm-sms-media-${taskId}`);
   try {
-    const { threads } = await parseSmsBackupStream(xmlPath);
+    await storage.updateTaskProgress(taskId, 0, "Reading backup file");
+    const { threads } = await parseSmsBackupStream(
+      xmlPath,
+      importMedia ? { mediaDir, keepMediaFor: inRange } : {},
+    );
     if (threads.length === 0) {
       throw new Error("No <sms> or <mms> messages found in the uploaded XML");
     }
@@ -5411,6 +5376,8 @@ export async function processImportSms(
 
     const importUuid = crypto.randomUUID();
     const importDate = new Date();
+    const importedPhotoIds: string[] = [];
+    const importedMedia: MessageMediaRef[] = [];
     const summary = {
       threads: 0,
       /** Nothing left to import after filtering */
@@ -5418,26 +5385,39 @@ export async function processImportSms(
       inserted: 0,
       skippedDuplicates: 0,
       skipped: {} as SkippedByCategory,
-      /** MMS with no text part — media is not imported from SMS backups */
+      /** MMS with no text part, skipped because media import is off */
       mediaOnlySkipped: 0,
+      ...emptySmsMediaCounts(),
+      /** Already-imported messages that got their missing attachments */
+      attachmentsBackfilled: 0,
+      /** Outside the requested date range */
+      outOfRangeSkipped: 0,
       unmatchedNumbers: [] as string[],
     };
+    // Pass 1 writes every thread's text; attachments wait for pass 2, which
+    // uploads them all at once and patches the links onto the messages
+    const withMedia: Array<{ messageId: string; media: ParsedSmsMedia[]; isBackfill: boolean }> = [];
+    const textShare = importMedia ? 40 : 99;
 
     for (let t = 0; t < threads.length; t++) {
       const thread = threads[t];
       if (await isTaskCancelled(taskId)) {
         return JSON.stringify({ cancelled: true, ...summary });
       }
-      await storage.updateTaskProgress(taskId, Math.round((t / threads.length) * 99), `Thread ${t + 1}/${threads.length}`);
+      await storage.updateTaskProgress(taskId, Math.round((t / threads.length) * textShare), `Messages: thread ${t + 1}/${threads.length}`);
 
       // Filter first so a thread that is nothing but automated noise never
       // creates an empty conversation
       const kept = thread.messages.filter((msg) => {
-        if (!msg.content) {
+        if (!inRange(msg.sentAt)) {
+          summary.outOfRangeSkipped++;
+          return false;
+        }
+        if (!msg.content && (!importMedia || msg.media.length === 0)) {
           summary.mediaOnlySkipped++;
           return false;
         }
-        const skip = skipCategory(msg.content, msg.hasMedia, options);
+        const skip = skipCategory(msg.content, msg.media.length > 0, options);
         if (skip) tally(summary.skipped, skip);
         return !skip;
       });
@@ -5500,10 +5480,21 @@ export async function processImportSms(
         data: InsertMessage;
         recipients: Array<{ personId?: string | null; socialAccountId?: string | null; recipientType?: string }>;
       }> = [];
+      const batchMedia: ParsedSmsMedia[][] = [];
+      // Messages imported before attachments were supported get them now
+      let mediaLessIds: Map<string, string> | null = null;
 
       for (const msg of kept) {
         if (existingExternalIds.has(msg.externalId)) {
           summary.skippedDuplicates++;
+          if (importMedia && msg.media.length > 0) {
+            mediaLessIds ??= await storage.getMediaLessMessageIds(conversation.id);
+            const messageId = mediaLessIds.get(msg.externalId);
+            if (messageId) {
+              mediaLessIds.delete(msg.externalId);
+              withMedia.push({ messageId, media: msg.media, isBackfill: true });
+            }
+          }
           continue;
         }
         existingExternalIds.add(msg.externalId);
@@ -5523,7 +5514,7 @@ export async function processImportSms(
             senderPersonId,
             senderSocialAccountId: null,
             content: msg.content,
-            contentType: "text",
+            contentType: msg.content ? "text" : "media",
             imageUuids: [],
             attachments: null,
             externalId: msg.externalId,
@@ -5534,19 +5525,186 @@ export async function processImportSms(
           },
           recipients,
         });
+        batchMedia.push(importMedia ? msg.media : []);
       }
 
       if (batchToInsert.length > 0) {
-        await storage.bulkCreateMessages(batchToInsert);
+        const created = await storage.bulkCreateMessages(batchToInsert);
         summary.inserted += batchToInsert.length;
+        created.forEach((row, i) => {
+          if (batchMedia[i].length > 0) withMedia.push({ messageId: row.id, media: batchMedia[i], isBackfill: false });
+        });
       }
     }
 
+    // Pass 2: attachments, many messages at a time. Photos are filed under their message id.
+    const photoByHash = new Map<string, Promise<{ id: string; isNew: boolean } | null>>();
+    let done = 0;
+    let cancelled = false;
+    await runWithConcurrency(withMedia, SMS_MEDIA_CONCURRENCY, async ({ messageId, media, isBackfill }) => {
+      if (cancelled) return;
+      const stored = await storeSmsMedia(messageId, media, summary, photoByHash);
+      importedPhotoIds.push(...stored.newPhotoIds);
+      for (const a of stored.attachments) {
+        if (a.url && (a.type === "video" || a.type === "audio")) importedMedia.push({ messageId, url: a.url });
+      }
+      if (stored.imageUuids.length > 0 || stored.attachments.length > 0) {
+        await storage.updateMessage(messageId, {
+          imageUuids: stored.imageUuids,
+          attachments: stored.attachments.length > 0 ? stored.attachments : null,
+        });
+        if (isBackfill) summary.attachmentsBackfilled++;
+      }
+      if (++done % 25 === 0) {
+        if (await isTaskCancelled(taskId)) cancelled = true;
+        await storage.updateTaskProgress(
+          taskId,
+          textShare + Math.round((done / withMedia.length) * (99 - textShare)),
+          `Attachments: ${done}/${withMedia.length} messages`,
+        );
+      }
+    });
+    if (cancelled) return JSON.stringify({ cancelled: true, ...summary });
+
     summary.unmatchedNumbers = [...new Set(summary.unmatchedNumbers)];
-    return JSON.stringify({ success: true, ...summary });
+    if (importedPhotoIds.length || importedMedia.length) {
+      await enqueueAutoRecognition({ kind: "message", photoIds: importedPhotoIds, messageMedia: importedMedia });
+    }
+    succeeded = true;
+    return JSON.stringify({ success: true, ...summary, ...(localFile && { localFileDeleted: localFile.deleteOnComplete }) });
   } finally {
-    await fs.promises.rm(xmlPath, { force: true }).catch(() => {});
+    await fs.promises.rm(mediaDir, { recursive: true, force: true }).catch(() => {});
+    if (!localFile || (succeeded && localFile.deleteOnComplete)) {
+      await fs.promises.rm(xmlPath, { force: true }).catch(() => {});
+    }
   }
+}
+
+/** Messages whose attachments upload at once in the import's media pass */
+const SMS_MEDIA_CONCURRENCY = 12;
+
+function emptySmsMediaCounts() {
+  return { photosImported: 0, videosImported: 0, audioImported: 0, filesImported: 0, mediaFailed: 0 };
+}
+
+/** Image types every browser shows; other images (HEIC, RAW) are kept as downloads */
+const SMS_VIEWABLE_IMAGES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+/** Phone content types → the type stored for in-page playback */
+const SMS_PLAYABLE_MEDIA: Record<string, { kind: "video" | "audio"; mime: string }> = {
+  "video/mp4": { kind: "video", mime: "video/mp4" },
+  "video/3gpp": { kind: "video", mime: "video/mp4" }, // ISO BMFF, same container family
+  "video/3gpp2": { kind: "video", mime: "video/mp4" },
+  "video/quicktime": { kind: "video", mime: "video/quicktime" },
+  "video/webm": { kind: "video", mime: "video/webm" },
+  "audio/mp4": { kind: "audio", mime: "audio/mp4" },
+  "audio/m4a": { kind: "audio", mime: "audio/mp4" },
+  "audio/x-m4a": { kind: "audio", mime: "audio/mp4" },
+  "audio/mpeg": { kind: "audio", mime: "audio/mpeg" },
+  "audio/mp3": { kind: "audio", mime: "audio/mpeg" },
+  "audio/ogg": { kind: "audio", mime: "audio/ogg" },
+  "audio/wav": { kind: "audio", mime: "audio/wav" },
+  "audio/x-wav": { kind: "audio", mime: "audio/wav" },
+};
+const SMS_FILE_EXTENSIONS: Record<string, string> = {
+  "application/pdf": "pdf",
+  "text/vcard": "vcf",
+  "text/x-vcard": "vcf",
+  "audio/amr": "amr",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "image/x-canon-cr3": "cr3",
+  "image/x-adobe-dng": "dng",
+};
+
+function smsAttachmentName(media: ParsedSmsMedia): string {
+  if (media.fileName) return media.fileName;
+  const ext = SMS_FILE_EXTENSIONS[media.contentType]
+    ?? media.contentType.split("/")[1]?.replace(/^x-/, "").replace(/[^a-z0-9]/g, "").slice(0, 10)
+    ?? "bin";
+  return `attachment.${ext || "bin"}`;
+}
+
+/**
+ * Uploads one SMS message's attachments: viewable images to the photos table,
+ * playable video/audio and everything else as message attachments. A part the
+ * stricter image/media checks refuse is kept as a plain download instead.
+ */
+async function storeSmsMedia(
+  messageId: string,
+  media: ParsedSmsMedia[],
+  counts: ReturnType<typeof emptySmsMediaCounts>,
+  /** Shared across the import, so the same picture sent twice uploads once even when both run at the same time */
+  photoByHash: Map<string, Promise<{ id: string; isNew: boolean } | null>>,
+): Promise<{ imageUuids: string[]; attachments: MessageAttachment[]; newPhotoIds: string[] }> {
+  const imageUuids: string[] = [];
+  const attachments: MessageAttachment[] = [];
+  const newPhotoIds: string[] = [];
+
+  for (const item of media) {
+    if (!item.filePath) continue;
+    let buffer: Buffer;
+    try {
+      buffer = await fs.promises.readFile(item.filePath);
+    } catch {
+      counts.mediaFailed++;
+      continue;
+    }
+    const fileName = smsAttachmentName(item);
+    const ct = item.contentType === "image/jpg" ? "image/jpeg" : item.contentType;
+
+    if (SMS_VIEWABLE_IMAGES.has(ct)) {
+      let pending = photoByHash.get(item.sha256);
+      const first = !pending;
+      if (!pending) {
+        pending = (async () => {
+          const existing = await storage.getPhotoByFileHash(item.sha256);
+          if (existing) return { id: existing.id, isNew: false };
+          const { mime } = sniffImageMime(buffer);
+          const location = await uploadImage(buffer, fileName, mime);
+          const photo = await storage.insertPhoto({
+            location,
+            prmLocation: `message:${messageId}`,
+            isSubImage: false,
+            fileHash: item.sha256,
+            ogMetadata: { source: "sms-backup", contentType: item.contentType, fileName: item.fileName },
+          });
+          return { id: photo.id, isNew: true };
+        })().catch(() => null); // Bytes that are not really that image type fall through to a download
+        photoByHash.set(item.sha256, pending);
+      }
+      const photo = await pending;
+      if (photo) {
+        imageUuids.push(photo.id);
+        if (first && photo.isNew) newPhotoIds.push(photo.id);
+        counts.photosImported++;
+        continue;
+      }
+    }
+
+    const playable = SMS_PLAYABLE_MEDIA[ct];
+    if (playable) {
+      try {
+        const url = await uploadMedia(buffer, fileName, playable.mime);
+        attachments.push({ type: playable.kind, url, fileName, mimeType: playable.mime, sizeBytes: buffer.length });
+        if (playable.kind === "video") counts.videosImported++;
+        else counts.audioImported++;
+        continue;
+      } catch {
+        // Not a container the player accepts: offer it as a download
+      }
+    }
+
+    try {
+      const url = await uploadFile(buffer, fileName, ct);
+      attachments.push({ type: "file", url, fileName, mimeType: ct, sizeBytes: buffer.length });
+      counts.filesImported++;
+    } catch (err) {
+      console.warn(`[import_sms] Could not store ${item.contentType} attachment:`, err);
+      counts.mediaFailed++;
+    }
+  }
+
+  return { imageUuids, attachments, newPhotoIds };
 }
 
 interface MultiImageDownloadItem {

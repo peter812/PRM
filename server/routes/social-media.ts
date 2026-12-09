@@ -58,6 +58,7 @@ import { isBannedAction } from "@shared/banned-actions";
 import { MAX_CADENCE_DAYS } from "@shared/interest-level";
 import { updateTracking, type TrackingPatch } from "../tracking";
 import { sseManager } from "../middleware/sse";
+import { computeKadence, getKadence } from "../kadence";
 import {
   loadVectorConfig,
   setVectorSetting,
@@ -857,7 +858,7 @@ export function registerRoutes(app: Express) {
         const { id } = req.params;
         const page = parseInt(req.query.page as string) || 1;
         const limit = parseInt(req.query.limit as string) || 20;
-        const { items, total } = await storage.getFollowersPage(id, (page - 1) * limit, limit);
+        const { items, total } = await storage.getFollowersPage(id, (page - 1) * limit, limit, req.query.search as string | undefined);
         res.json({ items, total, page, limit });
       } catch (error) {
         console.error("Error fetching followers:", error);
@@ -870,7 +871,7 @@ export function registerRoutes(app: Express) {
         const { id } = req.params;
         const page = parseInt(req.query.page as string) || 1;
         const limit = parseInt(req.query.limit as string) || 20;
-        const { items, total } = await storage.getFollowingPage(id, (page - 1) * limit, limit);
+        const { items, total } = await storage.getFollowingPage(id, (page - 1) * limit, limit, req.query.search as string | undefined);
         res.json({ items, total, page, limit });
       } catch (error) {
         console.error("Error fetching following:", error);
@@ -1040,6 +1041,30 @@ export function registerRoutes(app: Express) {
       } catch (error) {
         console.error("Error fetching social account history summary:", error);
         res.status(500).json({ error: "Failed to fetch social account history summary" });
+      }
+    });
+
+    app.get("/api/social-accounts/:id/kadence", async (req, res) => {
+      try {
+        if (!(await storage.getSocialAccountById(req.params.id))) {
+          return res.status(404).json({ error: "Social account not found" });
+        }
+        res.json(await getKadence(req.params.id));
+      } catch (error) {
+        console.error("Error fetching kadence:", error);
+        res.status(500).json({ error: "Failed to fetch kadence" });
+      }
+    });
+
+    app.post("/api/social-accounts/:id/kadence/refresh", async (req, res) => {
+      try {
+        if (!(await storage.getSocialAccountById(req.params.id))) {
+          return res.status(404).json({ error: "Social account not found" });
+        }
+        res.json(await computeKadence(req.params.id));
+      } catch (error) {
+        console.error("Error refreshing kadence:", error);
+        res.status(500).json({ error: "Failed to refresh kadence" });
       }
     });
 
@@ -1903,6 +1928,42 @@ export function registerRoutes(app: Express) {
       }
     );
 
+    // Shared by the upload and local-folder SMS imports: owner, optional date
+    // range (ISO timestamps, either end may be omitted) and skip filters.
+    // Accepts multipart strings ("false") and JSON booleans alike.
+    const parseSmsImportBody = async (body: any): Promise<{ error: string } | {
+      rootPersonId: string;
+      dateFrom?: string;
+      dateTo?: string;
+      options: { skipNoise: boolean; skipAutomated: boolean; importMedia: boolean };
+    }> => {
+      const rootPersonId = body.rootPersonId as string | undefined;
+      if (!rootPersonId || !(await storage.getPersonById(rootPersonId))) {
+        return { error: "rootPersonId is required" };
+      }
+      const parseBound = (v: unknown) => {
+        if (typeof v !== "string" || !v) return undefined;
+        return Number.isNaN(Date.parse(v)) ? null : v;
+      };
+      const dateFrom = parseBound(body.dateFrom);
+      const dateTo = parseBound(body.dateTo);
+      if (dateFrom === null || dateTo === null) return { error: "Invalid date range" };
+      if (dateFrom && dateTo && Date.parse(dateFrom) > Date.parse(dateTo)) {
+        return { error: "Start date must be before end date" };
+      }
+      const isOn = (v: unknown) => v !== "false" && v !== false;
+      return {
+        rootPersonId,
+        dateFrom,
+        dateTo,
+        options: {
+          skipNoise: isOn(body.skipNoise),
+          skipAutomated: isOn(body.skipAutomated),
+          importMedia: isOn(body.importMedia),
+        },
+      };
+    };
+
     // POST /api/tasks/import-sms — imports an "SMS Backup & Restore" XML export
     // for the person whose profile this is invoked from (the phone's owner).
     app.post("/api/tasks/import-sms", importDmZipUpload.single("xml"), async (req, res) => {
@@ -1913,27 +1974,83 @@ export function registerRoutes(app: Express) {
         if (!req.file) {
           return res.status(400).json({ error: "No XML file provided" });
         }
-        const rootPersonId = req.body.rootPersonId as string | undefined;
-        if (!rootPersonId || !(await storage.getPersonById(rootPersonId))) {
-          return res.status(400).json({ error: "rootPersonId is required" });
-        }
+        const parsed = await parseSmsImportBody(req.body);
+        if ("error" in parsed) return res.status(400).json(parsed);
 
         const task = await storage.createTask({
           type: "import_sms",
           status: "pending",
-          payload: JSON.stringify({
-            xmlPath: req.file.path,
-            rootPersonId,
-            options: {
-              skipNoise: req.body.skipNoise !== "false",
-              skipAutomated: req.body.skipAutomated !== "false",
-            },
-          }),
+          payload: JSON.stringify({ xmlPath: req.file.path, ...parsed }),
         });
         triggerTaskWorker();
         res.json(task);
       } catch (error) {
         console.error("Error creating import_sms task:", error);
+        res.status(500).json({ error: `Failed to create import task: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    });
+
+    // Server-side folder of SMS backups dropped in by hand (gitignored), so
+    // large XMLs don't have to go through the browser upload.
+    const LOCAL_SMS_DIR = path.resolve(process.cwd(), "local-import", "sms");
+    /** Resolves a bare file name inside LOCAL_SMS_DIR, or null if it isn't one */
+    const resolveLocalSmsFile = (name: unknown) => {
+      if (typeof name !== "string" || !name || path.basename(name) !== name) return null;
+      if (!name.toLowerCase().endsWith(".xml")) return null;
+      return path.join(LOCAL_SMS_DIR, name);
+    };
+
+    // GET /api/local-import/sms — lists the XML files waiting in local-import/sms
+    app.get("/api/local-import/sms", async (req, res) => {
+      try {
+        if (!req.isAuthenticated() || !req.user) {
+          return res.status(401).json({ error: "Not authenticated" });
+        }
+        await fs.promises.mkdir(LOCAL_SMS_DIR, { recursive: true });
+        const entries = await fs.promises.readdir(LOCAL_SMS_DIR, { withFileTypes: true });
+        const files = await Promise.all(
+          entries
+            .filter((e) => e.isFile() && e.name.toLowerCase().endsWith(".xml"))
+            .map(async (e) => {
+              const stat = await fs.promises.stat(path.join(LOCAL_SMS_DIR, e.name));
+              return { name: e.name, size: stat.size, modifiedAt: stat.mtime.toISOString() };
+            })
+        );
+        files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+        res.json({ directory: "local-import/sms", files });
+      } catch (error) {
+        console.error("Error listing local SMS imports:", error);
+        res.status(500).json({ error: "Failed to list local import files" });
+      }
+    });
+
+    // POST /api/tasks/import-sms-local — same import as /api/tasks/import-sms,
+    // reading a file from local-import/sms; it is kept unless deleteOnComplete.
+    app.post("/api/tasks/import-sms-local", async (req, res) => {
+      try {
+        if (!req.isAuthenticated() || !req.user) {
+          return res.status(401).json({ error: "Not authenticated" });
+        }
+        const xmlPath = resolveLocalSmsFile(req.body?.fileName);
+        if (!xmlPath || !fs.existsSync(xmlPath)) {
+          return res.status(400).json({ error: "File not found in local-import/sms" });
+        }
+        const parsed = await parseSmsImportBody(req.body);
+        if ("error" in parsed) return res.status(400).json(parsed);
+
+        const task = await storage.createTask({
+          type: "import_sms",
+          status: "pending",
+          payload: JSON.stringify({
+            xmlPath,
+            ...parsed,
+            localFile: { deleteOnComplete: req.body.deleteOnComplete === true },
+          }),
+        });
+        triggerTaskWorker();
+        res.json(task);
+      } catch (error) {
+        console.error("Error creating local import_sms task:", error);
         res.status(500).json({ error: `Failed to create import task: ${error instanceof Error ? error.message : String(error)}` });
       }
     });

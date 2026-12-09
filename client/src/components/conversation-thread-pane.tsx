@@ -1,5 +1,4 @@
 import { formatPersonName } from "@shared/person-name";
-import { withImageSize } from "@shared/image-size";
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -9,27 +8,21 @@ import {
   Mail,
   Instagram,
   MessageCircle,
-  Send,
-  Calendar,
   Image as ImageIcon,
   Loader2,
   Trash2,
   ExternalLink,
-  X,
-  User,
   UserSearch,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatDistanceToNow, format } from "date-fns";
 import { cn, isSelfMessage } from "@/lib/utils";
 import { MessageBubble } from "@/components/message-bubble";
 import { ConversationMediaDialog } from "@/components/conversation-media-dialog";
+import { ConversationAvatar, conversationCounterparts } from "@/components/conversation-avatar";
 import { FindMyNameDialog, unlinkedAddresses } from "@/components/find-my-name-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 
@@ -78,6 +71,8 @@ interface ConversationThreadPaneProps {
   perspectiveAccountIds?: string[];
   /** Link endpoint (/api/message-chunks/:id or /api/messages/:id/link) of the messages to scroll to and highlight */
   highlightLink?: string;
+  /** The viewed profile's person, left out of the header's name (the me-profile has no perspective) */
+  subjectPersonId?: string;
 }
 
 export function ConversationThreadPane({
@@ -88,6 +83,7 @@ export function ConversationThreadPane({
   perspectivePersonId,
   perspectiveAccountIds,
   highlightLink,
+  subjectPersonId,
 }: ConversationThreadPaneProps) {
   const [, navigate] = useLocation();
   const { toast } = useToast();
@@ -96,12 +92,6 @@ export function ConversationThreadPane({
   const prevScrollHeightRef = useRef<number | null>(null);
   const prevCountRef = useRef(0);
 
-  // Compose state
-  const [content, setContent] = useState("");
-  const [senderId, setSenderId] = useState("self");
-  const [sentAt, setSentAt] = useState(format(new Date(), "yyyy-MM-dd'T'HH:mm"));
-  const [uploadedPhotos, setUploadedPhotos] = useState<Array<{ id: string; location: string }>>([]);
-  const [isUploading, setIsUploading] = useState(false);
   const [confirmDeleteConversation, setConfirmDeleteConversation] = useState(false);
   const [messageIdToDelete, setMessageIdToDelete] = useState<string | null>(null);
 
@@ -133,9 +123,10 @@ export function ConversationThreadPane({
   const isSubjectSender = (m: any) =>
     (m.senderSocialAccountId != null && subjectAccountIds.has(m.senderSocialAccountId)) ||
     (perspectivePersonId != null && m.senderPersonId === perspectivePersonId);
+  const namedSubjectId = perspectivePersonId ?? subjectPersonId;
   const isSubjectParticipant = (p: any) =>
     (p.socialAccountId != null && subjectAccountIds.has(p.socialAccountId)) ||
-    (perspectivePersonId != null && p.personId === perspectivePersonId);
+    (namedSubjectId != null && p.personId === namedSubjectId);
 
   const { data: conversation, isLoading: isConvLoading } = useQuery<any>({
     queryKey: [`/api/conversations/${conversationId}`],
@@ -216,27 +207,6 @@ export function ConversationThreadPane({
   };
 
   // Mutations
-  const sendMessageMutation = useMutation({
-    mutationFn: async (payload: any) => {
-      const res = await apiRequest("POST", `/api/conversations/${conversationId}/messages`, payload);
-      return await res.json();
-    },
-    onSuccess: () => {
-      setContent("");
-      setUploadedPhotos([]);
-      setSentAt(format(new Date(), "yyyy-MM-dd'T'HH:mm"));
-      queryClient.invalidateQueries({ queryKey: [`/api/conversations/${conversationId}/messages`] });
-      queryClient.invalidateQueries({ queryKey: ["/api/conversations/paginated"] });
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Error sending message",
-        description: error.message || "Failed to log message",
-        variant: "destructive",
-      });
-    },
-  });
-
   const deleteConversationMutation = useMutation({
     mutationFn: async () => {
       await apiRequest("DELETE", `/api/conversations/${conversationId}`);
@@ -254,59 +224,6 @@ export function ConversationThreadPane({
       });
     },
   });
-
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setIsUploading(true);
-    const formData = new FormData();
-    formData.append("image", file);
-
-    try {
-      const res = await fetch("/api/prm-face/img/add", {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) throw new Error("Upload failed");
-      const photo = await res.json();
-      setUploadedPhotos((prev) => [...prev, photo]);
-    } catch (err: any) {
-      toast({
-        title: "Upload failed",
-        description: err.message || "Failed to upload image",
-        variant: "destructive",
-      });
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!content.trim() && uploadedPhotos.length === 0) return;
-
-    const isSelf = senderId === "self";
-    const senderPersonId = isSelf ? null : senderId;
-
-    const recipients = (conversation?.participants || [])
-      .filter((p: any) => (isSelf ? p.personId !== null : p.personId !== senderId))
-      .map((p: any) => ({
-        personId: p.personId,
-        socialAccountId: p.socialAccountId,
-        recipientType: "to",
-      }));
-
-    sendMessageMutation.mutate({
-      senderPersonId,
-      senderSocialAccountId: null,
-      content: content.trim() || null,
-      contentType: "text",
-      imageUuids: uploadedPhotos.map((p) => p.id),
-      sentAt: sentAt ? new Date(sentAt).toISOString() : new Date().toISOString(),
-      recipients,
-    });
-  };
 
   if (isConvLoading || (isMsgsLoading && !messagesData)) {
     return (
@@ -330,36 +247,9 @@ export function ConversationThreadPane({
     );
   }
 
-  const participantsList = conversation.participants || [];
-  const participantsNames = participantsList
-    .map((p: any) => {
-      if (p.person) return formatPersonName(p.person);
-      if (p.socialAccount) return p.socialAccount.username;
-      return "Unknown";
-    })
-    .filter((n: string) => n !== "Unknown")
-    .join(", ");
-
-  // In perspective mode the header names the counterpart(s) — who the subject
-  // is talking to — rather than the thread's own title (which is usually the
-  // subject itself in Instagram exports)
-  const counterpartNames = hasPerspective
-    ? Array.from(
-        new Set(
-          participantsList
-            .filter((p: any) => !isSubjectParticipant(p))
-            .map((p: any) => {
-              if (p.person) return formatPersonName(p.person);
-              if (p.socialAccount) return p.socialAccount.username;
-              return conversation.metadata?.ownerName || "You";
-            })
-        )
-      ).join(", ") || conversation.metadata?.ownerName || "You"
-    : null;
-
-  const counterpartParticipant = hasPerspective
-    ? participantsList.find((p: any) => !isSubjectParticipant(p))
-    : participantsList.find((p: any) => p.personId !== null || p.socialAccountId !== null);
+  // The header names only the people across the line from the viewed profile
+  const { name: counterpartNames, counterparts } = conversationCounterparts(conversation, isSubjectParticipant, hasPerspective);
+  const counterpartParticipant = counterparts.length === 1 ? counterparts[0] : undefined;
 
   return (
     <div className="flex flex-col h-full overflow-hidden bg-background">
@@ -371,6 +261,13 @@ export function ConversationThreadPane({
               <ArrowLeft className="h-4 w-4" />
             </Button>
           )}
+
+          <ConversationAvatar
+            conv={conversation}
+            isSubject={isSubjectParticipant}
+            perspective={hasPerspective}
+            className="h-9 w-9"
+          />
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -386,10 +283,10 @@ export function ConversationThreadPane({
                     }}
                     className="hover:underline hover:text-primary transition-colors text-left font-bold"
                   >
-                    {counterpartNames || conversation.title || participantsNames || "Conversation"}
+                    {counterpartNames}
                   </button>
                 ) : (
-                  counterpartNames || conversation.title || participantsNames || "Conversation"
+                  counterpartNames
                 )}
               </h2>
               <Badge variant="secondary" className="flex items-center gap-1 text-[10px] py-0 px-2 font-semibold uppercase">
@@ -408,9 +305,6 @@ export function ConversationThreadPane({
                 </a>
               )}
             </div>
-            {conversation.title && participantsNames && (
-              <p className="text-xs text-muted-foreground truncate mt-0.5">{participantsNames}</p>
-            )}
           </div>
         </div>
 
@@ -443,7 +337,7 @@ export function ConversationThreadPane({
             variant="ghost"
             size="icon"
             onClick={() => {
-              if (confirm("Are you sure you want to delete this communication log? All logged messages will be removed.")) {
+              if (confirm("Delete this conversation? All its messages, and the photos, videos, audio and files they brought in (unless used elsewhere), will be permanently removed.")) {
                 deleteConversationMutation.mutate();
               }
             }}
@@ -561,108 +455,7 @@ export function ConversationThreadPane({
       </div>
 
       {/* Composer */}
-      <div className="border-t p-4 shrink-0 bg-card/60 backdrop-blur-md z-10">
-        <form onSubmit={handleSubmit} className="max-w-4xl mx-auto space-y-3">
-          <div className="flex flex-wrap items-center gap-3 bg-muted/30 p-2 rounded-xl border border-muted/50">
-            <div className="flex items-center gap-1.5 shrink-0">
-              <User className="h-3.5 w-3.5 text-muted-foreground" />
-              <Select value={senderId} onValueChange={setSenderId}>
-                <SelectTrigger className="h-8 text-xs bg-background border-none w-36 shadow-none">
-                  <SelectValue placeholder="Sender" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="self">Self (Logged user)</SelectItem>
-                  {participantsList
-                    .filter((p: any) => p.personId !== null)
-                    .map((p: any) => (
-                      <SelectItem key={p.personId} value={p.personId}>
-                        {p.person ? formatPersonName(p.person) : "Contact"}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0 ml-auto md:ml-0">
-              <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
-              <Input
-                type="datetime-local"
-                className="h-8 text-xs bg-background border-none w-44 shadow-none p-1 focus-visible:ring-0"
-                value={sentAt}
-                onChange={(e) => setSentAt(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {uploadedPhotos.length > 0 && (
-            <div className="flex flex-wrap gap-2 p-2 border rounded-xl bg-muted/20">
-              {uploadedPhotos.map((photo) => (
-                <div key={photo.id} className="relative h-16 w-16 group rounded border overflow-hidden">
-                  <img src={withImageSize(photo.location, 160)} alt="Thumbnail" loading="lazy" className="w-full h-full object-cover" />
-                  <button
-                    type="button"
-                    onClick={() => setUploadedPhotos((prev) => prev.filter((p) => p.id !== photo.id))}
-                    className="absolute top-1 right-1 p-0.5 rounded-full bg-destructive text-destructive-foreground opacity-90 hover:opacity-100 shadow"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="flex gap-2 items-end">
-            <div className="relative flex-1">
-              <Textarea
-                placeholder="Log message content..."
-                className="min-h-[44px] h-11 py-2.5 resize-none pr-10 rounded-2xl bg-muted/40 focus:bg-background border-muted/80 transition-all font-sans"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSubmit(e);
-                  }
-                }}
-              />
-
-              <div className="absolute right-2.5 bottom-2.5">
-                <input
-                  type="file"
-                  id={`message-file-input-${conversationId}`}
-                  className="hidden"
-                  accept="image/*"
-                  onChange={handleImageUpload}
-                  disabled={isUploading}
-                />
-                <label
-                  htmlFor={`message-file-input-${conversationId}`}
-                  className={cn(
-                    "cursor-pointer flex items-center justify-center p-1 rounded-full text-muted-foreground hover:text-primary transition-colors",
-                    isUploading && "animate-pulse"
-                  )}
-                  title="Upload image"
-                >
-                  {isUploading ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                  ) : (
-                    <ImageIcon className="h-4 w-4" />
-                  )}
-                </label>
-              </div>
-            </div>
-
-            <Button
-              type="submit"
-              size="icon"
-              disabled={(!content.trim() && uploadedPhotos.length === 0) || sendMessageMutation.isPending}
-              className="h-11 w-11 rounded-2xl shadow-lg hover:shadow-primary/20 shrink-0"
-            >
-              <Send className="h-4 w-4" />
-            </Button>
-          </div>
-        </form>
-      </div>
+      <div className="border-t p-4 shrink-0 bg-card/60 backdrop-blur-md z-10" />
 
       <ConversationMediaDialog
         open={isMediaOpen}

@@ -126,7 +126,7 @@ export function registerRoutes(app: Express) {
     // endpoint. In direct mode API responses already carry presigned public
     // URLs, so this route is only a safety net for stale clients: redirect
     // to the presigned URL rather than proxying the bytes.
-    app.get("/api/prm-s3/:kind(images|profiles|posts|stories|media|faces|references)/:filename", async (req, res) => {
+    app.get("/api/prm-s3/:kind(images|profiles|posts|stories|media|files|faces|references)/:filename", async (req, res) => {
       if (!req.isAuthenticated()) {
         return res.status(401).json({ error: "Not authenticated" });
       }
@@ -166,6 +166,11 @@ export function registerRoutes(app: Express) {
           if (v) res.setHeader(h, v);
         }
         res.setHeader("Cache-Control", s3Res.headers.get("cache-control") || "public, max-age=86400");
+        // files/ holds arbitrary attachments: always a download, never rendered here
+        if (req.params.kind === "files") {
+          res.setHeader("Content-Disposition", s3Res.headers.get("content-disposition") || "attachment");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+        }
         res.status(s3Res.status);
 
         if (s3Res.status !== 304 && s3Res.body) {
@@ -929,6 +934,7 @@ export function registerRoutes(app: Express) {
           includeInteractions: z.enum(['true', 'false']).optional(),
           includeNotes: z.enum(['true', 'false']).optional(),
           includeSocialProfiles: z.enum(['true', 'false']).optional(),
+          includeInstagramNotes: z.enum(['true', 'false']).optional(),
           includeDailyNotes: z.enum(['true', 'false']).optional(),
           includeChats: z.enum(['true', 'false']).optional(),
         });
@@ -947,6 +953,7 @@ export function registerRoutes(app: Express) {
             interactions: [],
             notes: [],
             socialProfiles: [],
+            instagramNotes: [],
             dailyNotes: [],
             chats: [],
           });
@@ -958,6 +965,7 @@ export function registerRoutes(app: Express) {
           includeInteractions: parsed.data.includeInteractions !== 'false',
           includeNotes: parsed.data.includeNotes !== 'false',
           includeSocialProfiles: parsed.data.includeSocialProfiles !== 'false',
+          includeInstagramNotes: parsed.data.includeInstagramNotes !== 'false',
           includeDailyNotes: parsed.data.includeDailyNotes !== 'false',
           includeChats: parsed.data.includeChats !== 'false',
         };

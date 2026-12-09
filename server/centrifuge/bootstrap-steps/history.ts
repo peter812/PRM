@@ -76,7 +76,6 @@ export async function planHistory(exec: DbExec, current: SocialAccount, fallback
       and(
         eq(socialAccountHistory.socialAccountId, current.id),
         ne(socialAccountHistory.entryKind, "neighbour"),
-        eq(socialAccountHistory.isAnalysis, false),
       ),
     )
     .orderBy(asc(socialAccountHistory.detectedAt), asc(socialAccountHistory.id));

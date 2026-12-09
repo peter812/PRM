@@ -5,35 +5,23 @@ import {
   accountMergesResponseSchema,
   accountSearchResponseSchema,
   accountSnapshotSchema,
-  analysisHistoryResponseSchema,
-  claimResponseSchema,
   followPageResponseSchema,
   highlightsResponseSchema,
   imagesResponseSchema,
-  lookupResponseSchema,
   mediaUrlsResponseSchema,
   mergeResponseSchema,
   postsPageResponseSchema,
   sharedAccountSummarySchema,
-  staleResponseSchema,
   type AccountCommitsResponse,
   type AccountLookupQuery,
   type AccountMergesResponse,
   type AccountSearchQuery,
   type AccountSnapshot,
-  type AnalysisHistoryResponse,
-  type ClaimRequest,
-  type ClaimResponse,
   type HighlightsResponse,
   type ImagesResponse,
-  type LookupRequest,
-  type LookupResponse,
   type MergeResponse,
   type PostsPageResponse,
-  type ReleaseRequest,
   type SharedAccountSummary,
-  type StaleQuery,
-  type StaleResponse,
 } from "@centrifuge/protocol";
 import { socialAccounts } from "@shared/schema";
 import { db } from "./db";
@@ -53,14 +41,9 @@ export interface CentrifugeClient {
   posts(id: string, page: { cursor?: string; limit?: number; kind?: "posts" | "stories" }): Promise<PostsPageResponse>;
   highlights(id: string): Promise<HighlightsResponse>;
   images(id: string): Promise<ImagesResponse>;
-  commits(id: string, page: { cursor?: string; limit?: number; includeAnalysis?: boolean }): Promise<AccountCommitsResponse>;
+  commits(id: string, page: { cursor?: string; limit?: number }): Promise<AccountCommitsResponse>;
   merges(id: string): Promise<AccountMergesResponse>;
   merge(hash: string): Promise<MergeResponse | null>;
-  analysisLookup(req: LookupRequest): Promise<LookupResponse>;
-  analysisClaim(req: ClaimRequest): Promise<ClaimResponse>;
-  analysisRelease(req: ReleaseRequest): Promise<void>;
-  analysisStale(q: StaleQuery): Promise<StaleResponse>;
-  analysisHistory(analysisId: string): Promise<AnalysisHistoryResponse>;
   mediaUrls(sha256s: string[], endpoint?: "internal" | "public"): Promise<Record<string, string | null>>;
 }
 
@@ -284,7 +267,6 @@ export const centrifugeClient: CentrifugeClient = {
       query: {
         cursor: page.cursor,
         limit: page.limit,
-        includeAnalysis: page.includeAnalysis,
       },
       schema: asSchema(accountCommitsResponseSchema),
     });
@@ -307,43 +289,6 @@ export const centrifugeClient: CentrifugeClient = {
       }
       throw err;
     }
-  },
-
-  async analysisLookup(req) {
-    return cfRequest("POST", "/v1/analysis/lookup", {
-      body: req,
-      schema: asSchema(lookupResponseSchema),
-    });
-  },
-
-  async analysisClaim(req) {
-    return cfRequest("POST", "/v1/analysis/claim", {
-      body: req,
-      schema: asSchema(claimResponseSchema),
-    });
-  },
-
-  async analysisRelease(req) {
-    await cfRequest("POST", "/v1/analysis/release", {
-      body: req,
-      schema: z.unknown(),
-    });
-  },
-
-  async analysisStale(q) {
-    return cfRequest("GET", "/v1/analysis/stale", {
-      query: {
-        kind: q.kind,
-        limit: q.limit,
-      },
-      schema: asSchema(staleResponseSchema),
-    });
-  },
-
-  async analysisHistory(analysisId) {
-    return cfRequest("GET", `/v1/analysis/${encodeURIComponent(analysisId)}/history`, {
-      schema: asSchema(analysisHistoryResponseSchema),
-    });
   },
 
   async mediaUrls(sha256s, endpoint = "public") {

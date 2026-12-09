@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   AtSign, BookOpen, Calendar, ChevronLeft, ChevronRight, FileText, Filter, Image as ImageIcon,
-  Loader2, MessageSquare, MessagesSquare, Search, Sparkles, Users, X,
+  Loader2, MessageSquare, MessagesSquare, Music, Search, Sparkles, StickyNote, Users, X,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -16,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { withImageSize } from "@shared/image-size";
 import {
   SEARCH_PAGE_SIZE, SEARCH_ROWS, SEARCH_SOURCES,
-  type AccountHit, type ChatHit, type DailyNoteHit, type InteractionHit, type MediaHit, type MessageHit,
+  type AccountHit, type ChatHit, type DailyNoteHit, type InstagramNoteHit, type InteractionHit, type MediaHit, type MessageHit,
   type PersonHit, type SearchResponse, type SearchRow, type SearchRows, type SearchSource,
 } from "@shared/search";
 
@@ -30,6 +30,7 @@ const SOURCE_LABELS: Record<SearchSource, string> = {
   stories: "Stories",
   photos: "Photos",
   messages: "Messages",
+  instagramNotes: "Instagram notes",
   dailyNotes: "Daily notes",
   chats: "AI chats",
 };
@@ -40,6 +41,7 @@ const ROW_META: Record<SearchRow, { title: string; icon: typeof Users }> = {
   media: { title: "Images & media", icon: ImageIcon },
   interactions: { title: "Interactions", icon: Calendar },
   messages: { title: "Messages", icon: MessagesSquare },
+  instagramNotes: { title: "Instagram notes", icon: StickyNote },
   dailyNotes: { title: "Daily notes", icon: BookOpen },
   chats: { title: "AI chats", icon: MessageSquare },
 };
@@ -287,6 +289,32 @@ function TextCard({ href, title, meta, snippet, terms, children }: {
   );
 }
 
+/** An Instagram inbox note; opens the account's Notes tab. */
+function InstagramNoteCard({ hit, terms }: { hit: InstagramNoteHit; terms: string[] }) {
+  const meta = [hit.ownerName, formatDate(hit.date)].filter(Boolean).join(" · ");
+  return (
+    <Link href={`/social-accounts/${hit.accountId}/notes`} className={`${cardClass} w-64 h-full`}>
+      <div className="flex items-center gap-2">
+        <Avatar className="h-8 w-8">
+          {hit.imageUrl && <AvatarImage src={withImageSize(hit.imageUrl, 64)} />}
+          <AvatarFallback>{hit.username.slice(0, 2).toUpperCase()}</AvatarFallback>
+        </Avatar>
+        <div className="min-w-0">
+          <div className="font-medium text-sm truncate">@{hit.username}</div>
+          {meta && <div className="text-xs text-muted-foreground truncate">{meta}</div>}
+        </div>
+      </div>
+      {hit.text && <p className="mt-2 text-sm line-clamp-3"><Highlight text={hit.text} terms={terms} /></p>}
+      {hit.song && (
+        <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground truncate">
+          <Music className="h-3 w-3 shrink-0" />
+          <span className="truncate"><Highlight text={`${hit.song.title} — ${hit.song.artist}`} terms={terms} /></span>
+        </p>
+      )}
+    </Link>
+  );
+}
+
 // ── Filters ──────────────────────────────────────────────────────────────────
 
 function AccountPicker({ value, onChange }: { value: string | null; onChange: (id: string | null) => void }) {
@@ -416,6 +444,7 @@ export default function SearchPage() {
           />
         );
       }
+      case "instagramNotes": return <InstagramNoteCard hit={hit as InstagramNoteHit} terms={terms} />;
       case "dailyNotes": {
         const h = hit as DailyNoteHit;
         return <TextCard href={`/daily-notes/${h.id}`} title={h.title} meta={formatDate(h.date)} snippet={h.snippet} terms={terms} />;
@@ -487,7 +516,7 @@ export default function SearchPage() {
         )}
       </div>
       {account && (
-        <p className="text-xs text-muted-foreground">Filtered to one account: only social accounts, media and messages tied to it are shown.</p>
+        <p className="text-xs text-muted-foreground">Filtered to one account: only social accounts, media, messages and Instagram notes tied to it are shown.</p>
       )}
       {data?.semanticError && (
         <p className="text-xs text-destructive">Semantic search didn't run: {data.semanticError}</p>

@@ -1,5 +1,5 @@
 // Full search (/search page): keyword matching over people, accounts, media,
-// interactions, notes, messages, daily notes and AI chats, one result row per
+// interactions, notes, messages, Instagram notes, daily notes and AI chats, one result row per
 // kind. With `semantic`, universal vector hits are merged in after the keyword
 // hits, loaded through the same row queries by id.
 import { sql, type SQL } from "drizzle-orm";
@@ -12,6 +12,7 @@ import {
   type AccountHit,
   type ChatHit,
   type DailyNoteHit,
+  type InstagramNoteHit,
   type InteractionHit,
   type MediaHit,
   type MessageHit,
@@ -314,24 +315,74 @@ async function interactionsRow(m: Match, opts: SearchOptions, limit: number, off
 
 async function messagesRow(m: Match, opts: SearchOptions, limit: number, offset: number): Promise<MessageHit[]> {
   const sentAt = sql`COALESCE(msg.sent_at, msg.created_at)`;
+  // Speech-to-text of the message's video/audio attachments, searched alongside its text
+  const transcripts = sql`(SELECT string_agg(a -> 'transcript' ->> 'text', ' ')
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(msg.attachments) = 'array' THEN msg.attachments ELSE '[]'::jsonb END) a)`;
+  const hay = sql`concat_ws(' ', msg.content, ${transcripts})`;
   const result = await rows(sql`
-    SELECT msg.id, msg.content, ${sentAt} AS date, c.title AS conversation_title,
-      sp.first_name, sp.last_name, sp.nickname, sp.maiden_name, sa.username, msg.metadata ->> 'senderName' AS sender_name
-    FROM messages msg
-    JOIN conversations c ON c.id = msg.conversation_id
-    LEFT JOIN people sp ON sp.id = msg.sender_person_id
-    LEFT JOIN social_accounts sa ON sa.id = msg.sender_social_account_id
-    WHERE msg.content IS NOT NULL AND ${m.where(sql`msg.content`, sql`msg.id`)} AND ${dateCond(sentAt, opts)}
-      ${opts.accountId ? sql`AND ${accountMessageCond(sql`msg.id`, opts.accountId)}` : sql``}
-    ORDER BY ${m.rank(sql`msg.content`)}, ${sentAt} DESC LIMIT ${limit} OFFSET ${offset}`);
+    SELECT * FROM (
+      SELECT msg.id, msg.content, ${transcripts} AS transcript, ${sentAt} AS date, c.title AS conversation_title,
+        sp.first_name, sp.last_name, sp.nickname, sp.maiden_name, sa.username, msg.metadata ->> 'senderName' AS sender_name,
+        ${m.rank(hay)} AS match_rank
+      FROM messages msg
+      JOIN conversations c ON c.id = msg.conversation_id
+      LEFT JOIN people sp ON sp.id = msg.sender_person_id
+      LEFT JOIN social_accounts sa ON sa.id = msg.sender_social_account_id
+      WHERE (msg.content IS NOT NULL OR msg.attachments IS NOT NULL) AND ${m.where(hay, sql`msg.id`)} AND ${dateCond(sentAt, opts)}
+        ${opts.accountId ? sql`AND ${accountMessageCond(sql`msg.id`, opts.accountId)}` : sql``}
+    ) hits
+    ORDER BY match_rank, date DESC LIMIT ${limit} OFFSET ${offset}`);
   return result.map((r) => ({
     id: r.id,
     chunkId: null,
-    snippet: snippet(r.content, m.terms),
+    snippet: messageSnippet(r.content, r.transcript, m.terms),
     conversationTitle: r.conversation_title,
     senderName: r.first_name || r.last_name ? personName(r) : r.username ? `@${r.username}` : r.sender_name ?? null,
     date: iso(r.date),
   }));
+}
+
+/** The message text, or its transcript (labelled) when only the transcript holds the search words. */
+function messageSnippet(content: string | null, transcript: string | null, terms: string[]): string {
+  const has = (text: string | null) => {
+    const lower = (text ?? "").toLowerCase();
+    return terms.length > 0 && terms.some((t) => lower.includes(t.toLowerCase()));
+  };
+  if (transcript && (!content || (!has(content) && has(transcript)))) {
+    return `🎤 Transcript: ${snippet(transcript, terms, 160)}`;
+  }
+  return snippet(content, terms);
+}
+
+/** Instagram inbox notes, matched on their text and song; one entry per note id. */
+async function instagramNotesRow(m: Match, opts: SearchOptions, limit: number, offset: number): Promise<InstagramNoteHit[]> {
+  const hay = sql`concat_ws(' ', n ->> 'text', n -> 'song' ->> 'title', n -> 'song' ->> 'artist')`;
+  const createdAt = sql`(n ->> 'createdAt')::timestamptz`;
+  const result = await rows(sql`
+    SELECT n AS note, a.id AS account_id, a.username, a.image_url, a.owner_uuid,
+      p.first_name, p.last_name, p.nickname, p.maiden_name
+    FROM social_accounts a
+    CROSS JOIN LATERAL jsonb_array_elements(a.sent_notes) n
+    LEFT JOIN people p ON p.id = a.owner_uuid
+    WHERE jsonb_array_length(a.sent_notes) > 0 AND a.merged_into IS NULL
+      AND ${m.where(hay, sql`n ->> 'noteId'`)} AND ${dateCond(createdAt, opts)}
+      ${opts.accountId ? sql`AND a.id = ${opts.accountId}` : sql``}
+    ORDER BY ${m.rank(hay)}, ${createdAt} DESC LIMIT ${limit} OFFSET ${offset}`);
+  return result.map((r) => ({
+    id: r.note.noteId,
+    text: r.note.text ?? "",
+    song: r.note.song ?? null,
+    date: r.note.createdAt ?? null,
+    accountId: r.account_id,
+    username: r.username,
+    imageUrl: r.image_url,
+    ownerName: r.owner_uuid ? personName(r) : null,
+  }));
+}
+
+/** The search dropdown's Instagram notes group (mega-search). */
+export function searchInstagramNotes(q: string, limit: number): Promise<InstagramNoteHit[]> {
+  return instagramNotesRow(keywordMatch(q), { q, include: new Set(), semantic: false, offset: 0 }, limit, 0);
 }
 
 async function dailyNotesRow(m: Match, opts: SearchOptions, limit: number, offset: number): Promise<DailyNoteHit[]> {
@@ -368,6 +419,7 @@ const ROW_SOURCES: Record<SearchRow, SearchSource[]> = {
   media: ["posts", "stories", "photos"],
   interactions: ["interactions"],
   messages: ["messages"],
+  instagramNotes: ["instagramNotes"],
   dailyNotes: ["dailyNotes"],
   chats: ["chats"],
 };
@@ -379,6 +431,7 @@ function runRow(row: SearchRow, m: Match, opts: SearchOptions, limit: number, of
     case "media": return mediaRow(m, opts, limit, offset);
     case "interactions": return interactionsRow(m, opts, limit, offset);
     case "messages": return messagesRow(m, opts, limit, offset);
+    case "instagramNotes": return instagramNotesRow(m, opts, limit, offset);
     case "dailyNotes": return dailyNotesRow(m, opts, limit, offset);
     case "chats": return chatsRow(m, opts, limit, offset);
   }

@@ -20,6 +20,7 @@ import { restartCentrifuge } from "../centrifuge/index";
 import { PULL_POLICIES, SEND_POLICIES, getPolicies, setPolicies } from "../centrifuge/policies";
 import { pullNow } from "../centrifuge/pull-worker";
 import { pushNow, retryFailed } from "../centrifuge/push-worker";
+import { claimAllCommits, deleteOthersCommits } from "../centrifuge/reset-sync";
 import {
   EndpointInputError,
   clearEndpoint,
@@ -95,6 +96,15 @@ const mediaUrlsBodySchema = z.object({
 function requireCentrifugeEnabled(_req: Request, res: Response, next: NextFunction): void {
   if (!centrifugeEnabled()) {
     res.status(404).json({ code: "centrifuge_disabled" });
+    return;
+  }
+  next();
+}
+
+/** Rewriting commit ownership races the push/pull workers, so it only runs while Centrifuge is off. */
+function requireCentrifugeDisabled(_req: Request, res: Response, next: NextFunction): void {
+  if (centrifugeEnabled()) {
+    res.status(409).json({ code: "centrifuge_connected", message: "Disconnect Centrifuge first." });
     return;
   }
   next();
@@ -248,6 +258,25 @@ export function registerCentrifugeRoutes(app: Express): void {
     }),
   );
 
+  // Commit ownership (/settings/centrifuge). Only while Centrifuge is off.
+  app.post(
+    "/api/centrifuge/commits/claim-all",
+    requireAuth,
+    requireCentrifugeDisabled,
+    wrap(async (_req, res) => {
+      res.json(await claimAllCommits());
+    }),
+  );
+
+  app.post(
+    "/api/centrifuge/commits/delete-others",
+    requireAuth,
+    requireCentrifugeDisabled,
+    wrap(async (_req, res) => {
+      res.json(await deleteOthersCommits());
+    }),
+  );
+
   // Endpoint settings (/settings/centrifuge). These work while Centrifuge is off.
   app.get(
     "/api/centrifuge/config",
@@ -275,7 +304,6 @@ export function registerCentrifugeRoutes(app: Express): void {
           nickname: hs.nickname,
           shareMode: hs.shareMode,
           pullMode: hs.pullMode,
-          summariesEnabled: hs.summariesEnabled,
         });
       } catch (err) {
         if (err instanceof EndpointInputError) {
@@ -515,17 +543,6 @@ export function registerCentrifugeRoutes(app: Express): void {
         }
         throw err;
       }
-    }),
-  );
-
-  app.get(
-    "/api/centrifuge/analysis/:id/history",
-    requireAuth,
-    requireCentrifugeEnabled,
-    wrap(async (req, res) => {
-      const idParsed = uuidSchema.safeParse(req.params.id);
-      if (!idParsed.success) return sendValidationError(res, idParsed.error);
-      res.json(await centrifugeClient.analysisHistory(idParsed.data));
     }),
   );
 

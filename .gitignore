@@ -18,3 +18,9 @@ vite.config.ts.*
 
 # Local deployment runbook
 /gen-setup-user.md
+
+# Personal server deploy script (see PRM-Docs: Deploying Server Instances)
+scripts/deploy-instances.ps1
+
+# Server-side files for local imports (e.g. local-import/sms/*.xml)
+/local-import/

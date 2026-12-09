@@ -9,7 +9,8 @@ When PRM connects to Centrifuge, only changes made from then on are sent. The bo
 | 1 | Re-checks the account-type migration (remaps local types to protocol types and parks the rest). |
 | 2 | Every account, 100 at a time in id order. If Centrifuge already has the account (looked up by Instagram pk, otherwise by username), it is linked and one observation commit is sent, dated by the account's last scrape. If not, it is created along with every profile picture PRM kept, oldest first. Each account's posts and highlights follow. Banned, merged and parked accounts are skipped, and so are accounts the share mode doesn't allow. |
 | 3 | Subscribes every visible account that is linked or shareable, then pulls what Centrifuge has for them. |
-| 4 | Sharing analysis results. **Not built yet**: it reports `skipped: analysis hooks not built (sub-plan 23)`. |
+| 4 | Pulls the history Centrifuge already holds for every subscribed account (subscribing only delivers newer commits). Skipped when the pull mode is `none`. |
+| 5 | Every stored follower and following list, each edge dated when PRM first saw it. |
 
 Pictures and post slides are read back from PRM-S3 and uploaded before each account's transaction. Up to 64 images move at once, and the next 32 accounts' images upload while the current one is written. Accounts are still written one at a time in id order, so the saved place always means "everything up to here is done". These limits are `TRANSFER_CONCURRENCY` and `ACCOUNTS_AHEAD` in `server/centrifuge/bootstrap-steps/accounts.ts`.
 
@@ -37,7 +38,7 @@ A **Timing** panel under the buttons shows where step 2's time goes, live while 
 
 The same figures go to the server log after every 100 accounts, on lines starting `[bootstrap] timing:`.
 
-Progress shows under the buttons (`Bootstrap: step 2 of 4 · 1,204 / 5,310 · running`), then `Bootstrap finished <date>`. If the run fails (for example, the outbox stops draining), the reason shows there too.
+Progress shows under the buttons (`Bootstrap: step 2 of 5 · 1,204 / 5,310 · running`), then `Bootstrap finished <date>`. If the run fails (for example, the outbox stops draining), the reason shows there too.
 
 ## Editing while it runs
 
@@ -80,4 +81,3 @@ Every account is handled in one transaction, and that transaction also saves the
 ## Known gaps
 
 - A linked account only sends its current picture, and it doesn't mark an HQ local copy as replacing an LQ copy on Centrifuge.
-- Step 4 waits on sub-plan 23.

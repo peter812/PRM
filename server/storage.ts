@@ -163,17 +163,17 @@ import type { ConnectionPair } from "./connection-strength";
 import { computeFamilyLabels, FAMILY_LABEL_DEPTH } from "./family-relations-helper";
 import { db, pool } from "./db";
 import { legacyHqImageUrls } from "./db-init";
-import { eq, ne, or, and, ilike, sql, inArray, notInArray, arrayContains, asc, desc, lt, isNotNull, gte, isNull, getTableColumns, type SQL } from "drizzle-orm";
+import { eq, ne, or, and, ilike, like, sql, inArray, notInArray, arrayContains, asc, desc, lt, isNotNull, gte, isNull, getTableColumns, type SQL } from "drizzle-orm";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
-import { deleteImageFromPrmS3, isPrmS3ImageUrl, deletePrmS3ObjectKey, normalizePrmS3Key } from "./prm-s3";
+import { deleteImageFromPrmS3, deleteMediaFromPrmS3, isPrmS3ImageUrl, deletePrmS3ObjectKey, normalizePrmS3Key } from "./prm-s3";
 import { syncEntityInBackground, deleteEntityVector, removeAccountPostVectorsInBackground } from "./vector-universal";
 import { scheduleRechunk, removeConversationVectorsInBackground } from "./message-chunks";
 import { sseManager } from "./middleware/sse";
 import { afterAccountInsert } from "./centrifuge/writers";
 import { centrifugeEnabled } from "./centrifuge/config";
 import { enqueuePostChanges, loadPostState } from "./centrifuge/post-commits";
-import { escapeLike } from "./search";
+import { escapeLike, searchInstagramNotes } from "./search";
 
 const ME_PERSON_ID_KEY = "me_person_id";
 
@@ -295,7 +295,7 @@ export interface IStorage {
   // People operations
   getAllPeople(searchQuery?: string): Promise<Person[]>;
   getAllPeopleWithRelationships(): Promise<Array<Person & { relationships: RelationshipWithPerson[] }>>;
-  getPeoplePaginated(offset: number, limit: number, mePersonId?: string, sortBy?: string, includeTps?: boolean, starredOnly?: boolean): Promise<Array<Person & { maxRelationshipValue: number | null; relationshipTypeName: string | null; relationshipTypeColor: string | null; groupCount: number; hasTps: boolean }>>;
+  getPeoplePaginated(offset: number, limit: number, mePersonId?: string, sortBy?: string, includeTps?: boolean, starredOnly?: boolean, hasPhoneOnly?: boolean): Promise<Array<Person & { maxRelationshipValue: number | null; relationshipTypeName: string | null; relationshipTypeColor: string | null; groupCount: number; hasTps: boolean }>>;
   getPersonById(id: string): Promise<PersonWithRelations | undefined>;
   createPerson(person: InsertPerson): Promise<Person>;
   updatePerson(id: string, person: Partial<InsertPerson>): Promise<Person | undefined>;
@@ -481,8 +481,8 @@ export interface IStorage {
   getNetworkState(socialAccountId: string): Promise<SocialNetworkState | null>;
   getFollowerIds(socialAccountId: string): Promise<string[]>;
   getFollowingIds(socialAccountId: string): Promise<string[]>;
-  getFollowersPage(socialAccountId: string, offset: number, limit: number): Promise<{ items: SocialAccountWithCurrentProfile[]; total: number }>;
-  getFollowingPage(socialAccountId: string, offset: number, limit: number): Promise<{ items: SocialAccountWithCurrentProfile[]; total: number }>;
+  getFollowersPage(socialAccountId: string, offset: number, limit: number, search?: string): Promise<{ items: SocialAccountWithCurrentProfile[]; total: number }>;
+  getFollowingPage(socialAccountId: string, offset: number, limit: number, search?: string): Promise<{ items: SocialAccountWithCurrentProfile[]; total: number }>;
   addFollows(edges: InsertSocialFollow[]): Promise<number>;
   removeFollow(followerId: string, followedId: string): Promise<boolean>;
   hasFollow(followerId: string, followedId: string): Promise<boolean>;
@@ -529,6 +529,9 @@ export interface IStorage {
     includeInteractions?: boolean;
     includeNotes?: boolean;
     includeSocialProfiles?: boolean;
+    includeInstagramNotes?: boolean;
+    includeDailyNotes?: boolean;
+    includeChats?: boolean;
   }): Promise<MegaSearchResult>;
   
   // Task operations
@@ -630,7 +633,7 @@ export interface IStorage {
   }): Promise<{ conversations: ConversationWithParticipants[]; total: number }>;
   updateConversation(id: string, data: Partial<InsertConversation>): Promise<Conversation>;
   deleteConversation(id: string): Promise<void>;
-  deleteAllConversations(channelType?: string): Promise<{ conversations: number; messages: number }>;
+  deleteAllConversations(channelType?: string, options?: { deleteMedia?: boolean }): Promise<{ conversations: number; messages: number; deletedPhotos: number; deletedFiles: number }>;
 
   addConversationParticipant(data: InsertConversationParticipant): Promise<ConversationParticipant>;
   removeConversationParticipant(conversationId: string, personId: string): Promise<void>;
@@ -658,6 +661,8 @@ export interface IStorage {
   /** Look up an imported conversation by its source-platform key stored in metadata */
   getConversationByMetadata(key: "igThreadId" | "smsThreadKey", value: string): Promise<Conversation | undefined>;
   getMessageExternalIds(conversationId: string): Promise<Set<string>>;
+  /** externalId → message id, for imported messages that have no images or attachments yet */
+  getMediaLessMessageIds(conversationId: string): Promise<Map<string, string>>;
   getPhotoByFileHash(fileHash: string): Promise<Photo | undefined>;
 
   getConversationsByPerson(personId: string, offset: number, limit: number): Promise<{ conversations: ConversationWithParticipants[]; total: number }>;
@@ -1107,9 +1112,15 @@ export class DatabaseStorage implements IStorage {
     mePersonId?: string,
     sortBy?: string,
     includeTps = false,
-    starredOnly = false
+    starredOnly = false,
+    hasPhoneOnly = false
   ): Promise<Array<Person & { maxRelationshipValue: number | null; relationshipTypeName: string | null; relationshipTypeColor: string | null; groupCount: number; hasTps: boolean }>> {
-    const starredFilter = starredOnly ? eq(people.isStarred, 1) : undefined;
+    const listFilter = and(
+      starredOnly ? eq(people.isStarred, 1) : undefined,
+      hasPhoneOnly
+        ? sql`(NULLIF(TRIM(${people.phone}), '') IS NOT NULL OR COALESCE(jsonb_array_length(${people.additionalPhones}), 0) > 0)`
+        : undefined,
+    );
     // Fetch ME user's family tree labels to calculate dynamic family relation badges
     let familyLabels = new Map<string, string>();
     if (mePersonId) {
@@ -1208,7 +1219,7 @@ export class DatabaseStorage implements IStorage {
         })
         .from(people)
         .leftJoin(meRel, eq(meRel.otherId, people.id))
-        .where(and(ne(people.id, mePersonId), eq(people.isLowValue, 0), starredFilter))
+        .where(and(ne(people.id, mePersonId), eq(people.isLowValue, 0), listFilter))
         .orderBy(
           ...(sortBy === 'elo_high'
             ? [sql`${people.eloScore} DESC`, people.firstName, people.lastName]
@@ -1283,7 +1294,7 @@ export class DatabaseStorage implements IStorage {
         and(
           mePersonId ? sql`${people.id} <> ${mePersonId}` : undefined,
           eq(people.isLowValue, 0),
-          starredFilter,
+          listFilter,
         )
       )
       .groupBy(people.id)
@@ -4340,12 +4351,17 @@ export class DatabaseStorage implements IStorage {
     socialAccountId: string,
     offset: number,
     limit: number,
+    search?: string,
   ): Promise<{ items: SocialAccountWithCurrentProfile[]; total: number }> {
+    const pattern = search?.trim() ? `%${escapeLike(search.trim())}%` : null;
     const rows = await db
       .select({ account: socialAccounts, total: sql<number>`count(*) over()` })
       .from(socialFollows)
       .innerJoin(socialAccounts, eq(socialAccounts.id, edgeColumn))
-      .where(eq(whereColumn, socialAccountId))
+      .where(and(
+        eq(whereColumn, socialAccountId),
+        pattern ? or(ilike(socialAccounts.username, pattern), ilike(socialAccounts.nickname, pattern)) : undefined,
+      ))
       .orderBy(socialAccounts.username)
       .limit(limit)
       .offset(offset);
@@ -4355,12 +4371,12 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
-  async getFollowersPage(socialAccountId: string, offset: number, limit: number) {
-    return this.getFollowEdgePage(socialFollows.followerId, socialFollows.followedId, socialAccountId, offset, limit);
+  async getFollowersPage(socialAccountId: string, offset: number, limit: number, search?: string) {
+    return this.getFollowEdgePage(socialFollows.followerId, socialFollows.followedId, socialAccountId, offset, limit, search);
   }
 
-  async getFollowingPage(socialAccountId: string, offset: number, limit: number) {
-    return this.getFollowEdgePage(socialFollows.followedId, socialFollows.followerId, socialAccountId, offset, limit);
+  async getFollowingPage(socialAccountId: string, offset: number, limit: number, search?: string) {
+    return this.getFollowEdgePage(socialFollows.followedId, socialFollows.followerId, socialAccountId, offset, limit, search);
   }
 
   async addFollows(edges: InsertSocialFollow[]): Promise<number> {
@@ -4529,9 +4545,6 @@ export class DatabaseStorage implements IStorage {
         // The author's current nickname; the one frozen on the row is the fallback.
         authorNickname: sql<string | null>`coalesce(${centrifugeInstances.nickname}, ${socialAccountHistory.authorNickname})`,
         origin: socialAccountHistory.origin,
-        isAnalysis: socialAccountHistory.isAnalysis,
-        analysisKind: socialAccountHistory.analysisKind,
-        analysisModel: socialAccountHistory.analysisModel,
       })
       .from(socialAccountHistory)
       .leftJoin(centrifugeInstances, eq(centrifugeInstances.uuid, socialAccountHistory.authorInstance))
@@ -4897,6 +4910,7 @@ export class DatabaseStorage implements IStorage {
     includeInteractions?: boolean;
     includeNotes?: boolean;
     includeSocialProfiles?: boolean;
+    includeInstagramNotes?: boolean;
     includeDailyNotes?: boolean;
     includeChats?: boolean;
   }): Promise<MegaSearchResult> {
@@ -4906,6 +4920,7 @@ export class DatabaseStorage implements IStorage {
       interactions: [],
       notes: [],
       socialProfiles: [],
+      instagramNotes: [],
       dailyNotes: [],
       chats: [],
     };
@@ -4915,7 +4930,7 @@ export class DatabaseStorage implements IStorage {
     if (isHandleQuery) {
       query = query.replace(/^@+/, "").trim();
       if (!query) return results;
-      options = { includeSocialProfiles: true, includePeople: false, includeGroups: false, includeInteractions: false, includeNotes: false, includeDailyNotes: false, includeChats: false };
+      options = { includeSocialProfiles: true, includePeople: false, includeGroups: false, includeInteractions: false, includeNotes: false, includeInstagramNotes: false, includeDailyNotes: false, includeChats: false };
     }
 
     const searchPattern = `%${query}%`;
@@ -5012,6 +5027,10 @@ export class DatabaseStorage implements IStorage {
             results.socialProfiles = rows.map(row => this.buildSocialAccountWithProfile(row.account, null));
           })
       );
+    }
+
+    if (options.includeInstagramNotes !== false) {
+      searchPromises.push(searchInstagramNotes(query, 10).then(res => { results.instagramNotes = res; }));
     }
 
     if (options.includeDailyNotes !== false) {
@@ -6611,14 +6630,94 @@ export class DatabaseStorage implements IStorage {
     return row;
   }
 
+  /** Deletes one conversation and the media its messages brought in that nothing else uses */
   async deleteConversation(id: string): Promise<void> {
+    const msgRows = await db
+      .select({ imageUuids: messages.imageUuids, attachments: messages.attachments })
+      .from(messages)
+      .where(eq(messages.conversationId, id));
     await db.delete(conversations).where(eq(conversations.id, id));
     removeConversationVectorsInBackground(id);
+    if (msgRows.length > 0) await this.deleteOrphanedMessageMedia(msgRows);
+  }
+
+  /**
+   * After messages are deleted: removes their photos (only those a message
+   * import created, prmLocation "message:*") and their video/audio/file
+   * attachments from PRM-S3, except anything a remaining message, note or
+   * interaction still uses.
+   */
+  private async deleteOrphanedMessageMedia(
+    msgRows: Array<{ imageUuids: string[] | null; attachments: unknown }>,
+  ): Promise<{ deletedPhotos: number; deletedFiles: number }> {
+    let deletedFiles = 0;
+    const photoIdSet = new Set<string>();
+    const mediaUrls = new Set<string>();
+    for (const m of msgRows) {
+      for (const id of m.imageUuids ?? []) if (id) photoIdSet.add(id);
+      if (Array.isArray(m.attachments)) {
+        for (const a of m.attachments as Array<{ url?: unknown }>) {
+          if (typeof a?.url === "string" && a.url) mediaUrls.add(a.url);
+        }
+      }
+    }
+
+    // Photos a remaining message, note or interaction still shows stay.
+    const stillUsed = await db.execute<{ id: string }>(sql`
+      SELECT DISTINCT unnest(image_uuids) AS id FROM messages
+      UNION SELECT image_uuid FROM notes WHERE image_uuid IS NOT NULL
+      UNION SELECT image_uuid FROM interactions WHERE image_uuid IS NOT NULL`);
+    for (const r of stillUsed.rows) photoIdSet.delete(r.id);
+    // Likewise video/audio/file attachments a remaining message still links to.
+    if (mediaUrls.size > 0) {
+      const urlsStillUsed = await db.execute<{ url: string }>(sql`
+        SELECT DISTINCT a->>'url' AS url FROM messages, jsonb_array_elements(attachments) a
+        WHERE jsonb_typeof(attachments) = 'array'`);
+      for (const r of urlsStillUsed.rows) mediaUrls.delete(r.url);
+    }
+
+    const candidateIds = Array.from(photoIdSet);
+    const photosToDelete: Photo[] = [];
+    for (let i = 0; i < candidateIds.length; i += 500) {
+      photosToDelete.push(...await db.select().from(photos).where(and(
+        inArray(photos.id, candidateIds.slice(i, i + 500)),
+        like(photos.prmLocation, "message:%"),
+      )));
+    }
+
+    const removeFile = async (url: string, remove: (u: string) => Promise<void>) => {
+      if (!isPrmS3ImageUrl(url)) return;
+      try {
+        await remove(url);
+        deletedFiles++;
+      } catch (err: any) {
+        console.warn(`[storage] message media cleanup: error deleting file ${url}:`, err?.message || err);
+      }
+    };
+    const jobs = [
+      ...photosToDelete.filter((p) => p.location).map((p) => () => removeFile(p.location!, deleteImageFromPrmS3)),
+      ...Array.from(mediaUrls).map((u) => () => removeFile(u, deleteMediaFromPrmS3)),
+    ];
+    for (let i = 0; i < jobs.length; i += 20) {
+      await Promise.all(jobs.slice(i, i + 20).map((job) => job()));
+    }
+
+    // faces and image_questions cascade from photos
+    const photoIds = photosToDelete.map((p) => p.id);
+    for (let i = 0; i < photoIds.length; i += 500) {
+      await db.delete(photos).where(inArray(photos.id, photoIds.slice(i, i + 500)));
+    }
+    return { deletedPhotos: photoIds.length, deletedFiles };
   }
 
   // Bulk-delete conversations (and their messages/participants/recipients via
   // cascade). Pass a channelType to scope to one message type, or omit for all.
-  async deleteAllConversations(channelType?: string): Promise<{ conversations: number; messages: number }> {
+  // With deleteMedia, also removes the media those messages brought in that
+  // nothing else uses (see deleteOrphanedMessageMedia).
+  async deleteAllConversations(
+    channelType?: string,
+    options: { deleteMedia?: boolean } = {},
+  ): Promise<{ conversations: number; messages: number; deletedPhotos: number; deletedFiles: number }> {
     const where = channelType ? eq(conversations.channelType, channelType) : undefined;
 
     const convIdsRes = await db
@@ -6626,17 +6725,22 @@ export class DatabaseStorage implements IStorage {
       .from(conversations)
       .where(where);
     const convIds = convIdsRes.map((r) => r.id);
-    if (convIds.length === 0) return { conversations: 0, messages: 0 };
+    if (convIds.length === 0) return { conversations: 0, messages: 0, deletedPhotos: 0, deletedFiles: 0 };
 
-    const msgCountRes = await db
-      .select({ count: sql<number>`count(*)` })
+    const msgRows = await db
+      .select({ imageUuids: messages.imageUuids, attachments: messages.attachments })
       .from(messages)
-      .where(inArray(messages.conversationId, convIds));
-    const messageCount = Number(msgCountRes[0]?.count ?? 0);
+      .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+      .where(where);
 
     await db.delete(conversations).where(where);
     for (const id of convIds) removeConversationVectorsInBackground(id);
-    return { conversations: convIds.length, messages: messageCount };
+
+    const { deletedPhotos, deletedFiles } = options.deleteMedia
+      ? await this.deleteOrphanedMessageMedia(msgRows)
+      : { deletedPhotos: 0, deletedFiles: 0 };
+
+    return { conversations: convIds.length, messages: msgRows.length, deletedPhotos, deletedFiles };
   }
 
   async addConversationParticipant(data: InsertConversationParticipant): Promise<ConversationParticipant> {
@@ -7015,6 +7119,19 @@ export class DatabaseStorage implements IStorage {
       .from(messages)
       .where(and(eq(messages.conversationId, conversationId), isNotNull(messages.externalId)));
     return new Set(rows.map((r) => r.externalId!));
+  }
+
+  async getMediaLessMessageIds(conversationId: string): Promise<Map<string, string>> {
+    const rows = await db
+      .select({ id: messages.id, externalId: messages.externalId })
+      .from(messages)
+      .where(and(
+        eq(messages.conversationId, conversationId),
+        isNotNull(messages.externalId),
+        isNull(messages.attachments),
+        sql`coalesce(cardinality(${messages.imageUuids}), 0) = 0`,
+      ));
+    return new Map(rows.map((r) => [r.externalId!, r.id]));
   }
 
   async getPhotoByFileHash(fileHash: string): Promise<Photo | undefined> {

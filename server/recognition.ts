@@ -12,7 +12,7 @@ import { db } from "./db";
 import { storage } from "./storage";
 import { fetchImageBuffer, getComputeImageUrl, getPrmS3Client, normalizePrmS3Key, ObjectMissingError } from "./prm-s3";
 import { bucketForKey } from "./prm-s3-buckets";
-import { facePairDismissals, faces, imageTasks, people, photos, socialAccountPosts, socialAccounts, type Photo } from "@shared/schema";
+import { facePairDismissals, faces, imageTasks, messages, people, photos, socialAccountPosts, socialAccounts, type MessageAttachment, type Photo } from "@shared/schema";
 import { log } from "./vite";
 import { triggerImageTaskWorker } from "./task-worker";
 import { onPostAddedForSummary } from "./summary-queue";
@@ -1223,6 +1223,45 @@ export async function transcribeVideo(postId: string): Promise<VideoTranscript> 
 
 // ── Automatic runs on new content ─────────────────────────────────────────────
 
+/** A video or audio attachment on a message, by its serving URL */
+export type MessageMediaRef = { messageId: string; url: string };
+
+/** Speech-to-text on one video/audio attachment of a message, stored on that attachment. */
+export async function transcribeMessageAttachment(messageId: string, url: string): Promise<VideoTranscript> {
+  const [row] = await db.select({ attachments: messages.attachments }).from(messages).where(eq(messages.id, messageId));
+  if (!row) throw new Error("Message not found.");
+  const attachment = ((row.attachments ?? []) as MessageAttachment[]).find((a) => a?.url === url);
+  if (!attachment) throw new Error("Attachment not found on message.");
+
+  // One atomic jsonb patch, so transcripts of two attachments of the same message never overwrite each other
+  const store = (transcript: VideoTranscript) => {
+    const patch = JSON.stringify({ transcript, transcribedAt: new Date().toISOString() });
+    return db.execute(sql`
+      UPDATE messages SET attachments = (
+        SELECT jsonb_agg(CASE WHEN a->>'url' = ${url} THEN a || ${patch}::jsonb ELSE a END ORDER BY ord)
+        FROM jsonb_array_elements(attachments) WITH ORDINALITY AS t(a, ord)
+      )
+      WHERE id = ${messageId} AND jsonb_typeof(attachments) = 'array'`);
+  };
+
+  const fetched = await fetchImageBuffer(url);
+  const fallbackMime = attachment.type === "audio" ? "audio/mp4" : "video/mp4";
+  let result: WhisperResult;
+  try {
+    result = await transcribeBuffer(fetched.buffer, attachment.mimeType || fallbackMime, attachment.fileName || path.basename(url) || "media.mp4");
+  } catch (error) {
+    if (error instanceof MediaRejectedError) await store({ text: "", language: "", segments: [], error: error.message });
+    throw error;
+  }
+  const transcript: VideoTranscript = {
+    text: result.text ?? "",
+    language: result.language ?? "",
+    segments: (result.segments ?? []).map((s) => ({ start: s.start, end: s.end, text: s.text })),
+  };
+  await store(transcript);
+  return transcript;
+}
+
 export type AutoRecognitionKind = "profile" | "post" | "story" | "message";
 export type AutoRecognitionJob = "face" | "ocr" | "transcribe";
 
@@ -1230,7 +1269,7 @@ export type AutoRecognitionSettings = {
   profile: { face: boolean };
   post: { face: boolean; ocr: boolean; transcribe: boolean };
   story: { face: boolean; ocr: boolean; transcribe: boolean };
-  message: { face: boolean };
+  message: { face: boolean; ocr: boolean; transcribe: boolean };
   profileLink: { minFacePct: number };
   lookalike: { minScore: number };
   autoAssign: { minScore: number; verifyMinScore: number };
@@ -1241,7 +1280,7 @@ const AUTO_RECOGNITION_KEYS: Record<AutoRecognitionKind, Partial<Record<AutoReco
   profile: { face: "auto_recog_profile_face" },
   post: { face: "auto_recog_post_face", ocr: "auto_recog_post_ocr", transcribe: "auto_recog_post_transcribe" },
   story: { face: "auto_recog_story_face", ocr: "auto_recog_story_ocr", transcribe: "auto_recog_story_transcribe" },
-  message: { face: "auto_recog_message_face" },
+  message: { face: "auto_recog_message_face", ocr: "auto_recog_message_ocr", transcribe: "auto_recog_message_transcribe" },
 };
 
 export const JOB_TASK_TYPE: Record<AutoRecognitionJob, string> = {
@@ -1342,8 +1381,10 @@ export async function setAutoRecognitionSettings(
   if (update.honeypot) await setHoneypotSettings(update.honeypot);
 }
 
-/** Ids among `ids` (photoId or payload postId) that already have a live task of `type`. */
-async function alreadyQueued(type: string, ids: string[], key: "photoId" | "postId"): Promise<Set<string>> {
+const messageMediaKey = (ref: { messageId?: string; url?: string }) => `${ref.messageId}|${ref.url}`;
+
+/** Ids among `ids` (photoId, payload postId, or messageId|url) that already have a live task of `type`. */
+async function alreadyQueued(type: string, ids: string[], key: "photoId" | "postId" | "messageMedia"): Promise<Set<string>> {
   if (!ids.length) return new Set();
   const rows = await db
     .select({ photoId: imageTasks.photoId, payload: imageTasks.payload })
@@ -1352,7 +1393,8 @@ async function alreadyQueued(type: string, ids: string[], key: "photoId" | "post
   const wanted = new Set(ids);
   const live = new Set<string>();
   for (const row of rows) {
-    const id = key === "photoId" ? row.photoId : (JSON.parse(row.payload || "{}") as { postId?: string }).postId;
+    const payload = key === "photoId" ? null : (JSON.parse(row.payload || "{}") as { postId?: string; messageId?: string; url?: string });
+    const id = key === "photoId" ? row.photoId : key === "postId" ? payload!.postId : payload!.messageId ? messageMediaKey(payload!) : undefined;
     if (id && wanted.has(id)) live.add(id);
   }
   return live;
@@ -1367,13 +1409,14 @@ export async function enqueueRecognitionTasks(input: {
   jobs: AutoRecognitionJob[];
   photoIds?: string[];
   videoPostIds?: string[];
+  messageMedia?: MessageMediaRef[];
   imageTaskGroupId?: string;
 }): Promise<number> {
   let queued = 0;
 
   let groupId = input.imageTaskGroupId;
-  if (!groupId && ((input.photoIds && input.photoIds.length > 0) || (input.videoPostIds && input.videoPostIds.length > 0))) {
-    const count = (input.photoIds?.length ?? 0) + (input.videoPostIds?.length ?? 0);
+  const count = (input.photoIds?.length ?? 0) + (input.videoPostIds?.length ?? 0) + (input.messageMedia?.length ?? 0);
+  if (!groupId && count > 0) {
     const grp = await storage.createImageTaskGroup({
       title: `Recognition Batch (${count} item${count !== 1 ? "s" : ""})`,
       kind: "recognition_batch",
@@ -1389,6 +1432,13 @@ export async function enqueueRecognitionTasks(input: {
       for (const postId of ids) {
         if (live.has(postId)) continue;
         await storage.createImageTask({ type, imageTaskGroupId: groupId || undefined, payload: JSON.stringify({ postId }) });
+        queued++;
+      }
+      const refs = input.messageMedia ?? [];
+      const liveMedia = await alreadyQueued(type, refs.map(messageMediaKey), "messageMedia");
+      for (const ref of refs) {
+        if (liveMedia.has(messageMediaKey(ref))) continue;
+        await storage.createImageTask({ type, imageTaskGroupId: groupId || undefined, payload: JSON.stringify({ messageId: ref.messageId, url: ref.url }) });
         queued++;
       }
     } else {
@@ -1414,6 +1464,8 @@ export async function enqueueAutoRecognition(input: {
   photoIds: string[];
   /** The post whose metadata.videoUrl should be transcribed, when it has one. */
   videoPostId?: string;
+  /** Message video/audio attachments to transcribe */
+  messageMedia?: MessageMediaRef[];
   imageTaskGroupId?: string;
   /** The account the content belongs to; its banned actions are skipped. */
   socialAccountId?: string;
@@ -1427,6 +1479,7 @@ export async function enqueueAutoRecognition(input: {
       jobs,
       photoIds: input.photoIds,
       videoPostIds: input.videoPostId ? [input.videoPostId] : [],
+      messageMedia: input.messageMedia,
       imageTaskGroupId: input.imageTaskGroupId,
     });
     if (queued) log(`[AutoRecognition] queued ${queued} ${input.kind} task(s) for ${input.photoIds.length} photo(s)`);
@@ -1486,13 +1539,30 @@ async function untranscribedPostIds(kind: "post" | "story"): Promise<string[]> {
   return ids.filter((id) => !live.has(id));
 }
 
-export async function backfillTargets(kind: AutoRecognitionKind, job: AutoRecognitionJob): Promise<{ photoIds: string[]; videoPostIds: string[] }> {
+/** Message video/audio attachments with no transcript yet (stored and not already queued). */
+async function untranscribedMessageMedia(): Promise<MessageMediaRef[]> {
+  const rows = await db.execute<{ message_id: string; url: string }>(sql`
+    SELECT m.id AS message_id, a->>'url' AS url
+    FROM ${messages} m, jsonb_array_elements(m.attachments) a
+    WHERE jsonb_typeof(m.attachments) = 'array'
+      AND a->>'type' IN ('video', 'audio') AND a->>'url' IS NOT NULL AND NOT (a ? 'transcript')
+    ORDER BY m.sent_at`);
+  const refs = rows.rows.map((r) => ({ messageId: r.message_id, url: r.url }));
+  const live = await alreadyQueued(JOB_TASK_TYPE.transcribe, refs.map(messageMediaKey), "messageMedia");
+  return refs.filter((r) => !live.has(messageMediaKey(r)));
+}
+
+export async function backfillTargets(
+  kind: AutoRecognitionKind,
+  job: AutoRecognitionJob,
+): Promise<{ photoIds: string[]; videoPostIds: string[]; messageMedia: MessageMediaRef[] }> {
   if (job === "transcribe") {
-    if (kind !== "post" && kind !== "story") return { photoIds: [], videoPostIds: [] };
-    return { photoIds: [], videoPostIds: await untranscribedPostIds(kind) };
+    if (kind === "message") return { photoIds: [], videoPostIds: [], messageMedia: await untranscribedMessageMedia() };
+    if (kind !== "post" && kind !== "story") return { photoIds: [], videoPostIds: [], messageMedia: [] };
+    return { photoIds: [], videoPostIds: await untranscribedPostIds(kind), messageMedia: [] };
   }
-  if (kind === "profile" && job === "ocr") return { photoIds: [], videoPostIds: [] };
-  return { photoIds: await unprocessedPhotoIds(kind, job), videoPostIds: [] };
+  if (kind === "profile" && job === "ocr") return { photoIds: [], videoPostIds: [], messageMedia: [] };
+  return { photoIds: await unprocessedPhotoIds(kind, job), videoPostIds: [], messageMedia: [] };
 }
 
 export type BackfillCounts = Record<AutoRecognitionKind, Partial<Record<AutoRecognitionJob, number>>>;
@@ -1503,7 +1573,7 @@ export async function backfillCounts(): Promise<BackfillCounts> {
     out[kind] = {};
     for (const job of Object.keys(AUTO_RECOGNITION_KEYS[kind]) as AutoRecognitionJob[]) {
       const targets = await backfillTargets(kind, job);
-      out[kind][job] = targets.photoIds.length + targets.videoPostIds.length;
+      out[kind][job] = targets.photoIds.length + targets.videoPostIds.length + targets.messageMedia.length;
     }
   }
   return out;

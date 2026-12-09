@@ -61,7 +61,7 @@ where the row is saved and the commit isn't; the next change to that field, or b
 | `routes/people-groups.ts:1721` | `groupId` |
 | `routes/social-media.ts:1595` | `ownerUuid` |
 | `routes/stories.ts:327` | `lastScrapedAt` |
-| `routes/summaries.ts:424`, `summary-queue.ts` (704, 711, 721, 855, 975) | AI summary and backend-notes columns. Summaries are sub-plan 23. |
+| `routes/summaries.ts:424`, `summary-queue.ts` (704, 711, 721, 855, 975) | AI summary and backend-notes columns. Analysis is local only. |
 | `routes/tracking.ts:884` | `scanDueAt` |
 | `storage.ts:1491`, `:6299` | `ownerUuid`, `personfaceUuid` |
 | `storage.ts:2685`, `:6041` | `imageUrl`, `externalImageUrl` (PRM's own storage URLs) |
@@ -98,4 +98,4 @@ Each writer below queues its commit inside the same transaction as the write. Th
 | `storage.ts` storage-URL rewrite of `content`/`videoUrl`, and clearing Instagram CDN `content` | PRM's own storage URLs. Slides go up as media ops. | Local only. |
 | `storage.ts` duplicate-account merge, `account-merge.ts` post moves | Merges are sub-plan 20. The merge commit carries the result. | Sub-plan 20. |
 | `routes/tracking.ts` highlight color PATCH | `color` is local only. | Local only. |
-| `recognition.ts`, `summaries.ts`, `summary-queue.ts`, `banned-actions.ts`, `ai-vector.ts` | Transcripts, AI summaries, `faceIds` and `vectorSyncedAt` | Analysis is sub-plan 23; the rest is local only. |
+| `recognition.ts`, `summaries.ts`, `summary-queue.ts`, `banned-actions.ts`, `ai-vector.ts` | Transcripts, AI summaries, `faceIds` and `vectorSyncedAt` | Local only; analysis is not shared through Centrifuge. |

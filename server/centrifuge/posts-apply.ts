@@ -358,7 +358,6 @@ export async function applyPostSnapshots(
       localAccountId,
       commit: null,
     });
-    // TODO(23): hand `analysis` to applyAnalysisCurrent once sub-plan 23 replaces its stub.
   }
 }
 

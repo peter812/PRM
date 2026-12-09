@@ -3,6 +3,8 @@ import { pgTable, text, varchar, timestamp, date, integer, serial, bigserial, bo
 import { relations } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import type { Kadence } from "./kadence";
+import type { InstagramNoteHit } from "./search";
 
 // Career and Education interfaces for database JSONB columns
 export interface JobExperience {
@@ -389,6 +391,10 @@ export const socialAccounts = pgTable("social_accounts", {
   // Inbox notes this account posted, one entry per Instagram note id (inbox-notes-plan.md).
   sentNotes: jsonb("sent_notes").$type<SentNote[]>().notNull().default(sql`'[]'::jsonb`),
   isStarred: boolean("is_starred").notNull().default(false),
+  // How often this account posts, makes stories and sends notes (shared/kadence.ts).
+  // Derived from PRM's own rows, so it is never shared to Centrifuge.
+  kadence: jsonb("kadence").$type<Kadence>(),
+  kadenceGeneratedAt: timestamp("kadence_generated_at"),
   // ── Account Summary & Invalidation Tracking ──
   aiSummary: jsonb("ai_summary"),
   aiSummaryGeneratedAt: timestamp("ai_summary_generated_at"),
@@ -611,9 +617,6 @@ export const socialAccountHistory = pgTable("social_account_history", {
   authorInstance: text("author_instance"),
   authorNickname: text("author_nickname"),
   origin: text("origin").notNull().default("local"),
-  isAnalysis: boolean("is_analysis").notNull().default(false),
-  analysisKind: text("analysis_kind"),
-  analysisModel: text("analysis_model"),
 }, (t) => [
   index("social_account_history_account_idx").on(t.socialAccountId, t.detectedAt),
   // Partial on 'direct' — see db-init.ts. Neighbour rows are the bulk of this table
@@ -865,8 +868,6 @@ export const photos = pgTable("photos", {
   perceptualHash: text("perceptual_hash"), // 64-bit dHash as hex; same picture at any size hashes alike
   vectorId: text("vector_id"),
   vectorSyncedAt: timestamp("vector_synced_at"),
-  // ── Centrifuge integration ──
-  centrifugeAnalysis: jsonb("centrifuge_analysis").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
   imageDescriptionModel: text("image_description_model"),
   ocrModel: text("ocr_model"),
   metadataModel: text("metadata_model"),
@@ -1040,8 +1041,6 @@ export const faces = pgTable("faces", {
   honeypot: text("honeypot"), // 'manual' (sent by a person) | 'auto' (matched a manual one) | 'released' (taken back out); null = never in it. In the honey pot = also dismissed_at (honey-pot-plan.md)
   honeypotAt: timestamp("honeypot_at", { withTimezone: true }), // when it entered the honey pot
   honeypotScore: real("honeypot_score"), // 'auto' only: best similarity to a manual honey pot face
-  // ── Centrifuge integration ──
-  centrifugeAnalysisId: text("centrifuge_analysis_id"),
   faceIndex: integer("face_index"),
   model: text("model"),
 }, (t) => [
@@ -2000,6 +1999,8 @@ export const insertSocialAccountSchema = createInsertSchema(socialAccounts).omit
   createdAt: true,
   sentNotes: true, // written only by notes ingest
   aiBackendNotes: true, // written only by the summary queue
+  kadence: true, // written only by server/kadence.ts
+  kadenceGeneratedAt: true,
 });
 
 export const insertSocialAccountTypeSchema = createInsertSchema(socialAccountTypes).omit({
@@ -2628,6 +2629,7 @@ export type MegaSearchResult = {
   interactions: Interaction[];
   notes: Note[];
   socialProfiles: SocialAccountWithCurrentProfile[];
+  instagramNotes: InstagramNoteHit[];
   dailyNotes: DailyNote[];
   chats: AiChat[];
 };
@@ -2755,10 +2757,16 @@ export interface MessageAttachment {
   url?: string;
   /** Original path/URL inside the source export */
   originalUri?: string;
+  /** Name to show and download under (type "file") */
+  fileName?: string;
   mimeType?: string;
   sizeBytes?: number;
   /** Unix seconds from the source platform */
   creationTimestamp?: number;
+  /** Speech-to-text of a video/audio attachment (error set when the media was rejected) */
+  transcript?: { text: string; language: string; segments: { start: number; end: number; text: string }[]; error?: string };
+  /** ISO time the transcript was stored */
+  transcribedAt?: string;
   /** True when the source no longer has the file (e.g. expired CDN link) */
   unavailable?: boolean;
   reason?: "expired-cdn-url" | "file-missing";
@@ -2978,24 +2986,6 @@ export const centrifugeBlocklist = pgTable("centrifuge_blocklist", {
   index("centrifuge_blocklist_type_lower_username_idx").on(t.typeId, sql`lower(${t.username})`),
 ]);
 
-// DECISION: centrifuge_analysis_history is not in PLAN §15.2. It holds pulled analysis results
-// that are not written onto the photo/post/account (D46 "store it only as a history row", PLAN §15.4 step 4).
-export const centrifugeAnalysisHistory = pgTable("centrifuge_analysis_history", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  target: text("target").notNull(),
-  kind: text("kind").notNull(),
-  commitHash: text("commit_hash").notNull().unique(),
-  basedOn: text("based_on").notNull(),
-  model: text("model").notNull(),
-  authorInstance: text("author_instance"),
-  authorNickname: text("author_nickname"),
-  result: jsonb("result").notNull(),
-  acceptedAt: timestamp("accepted_at").notNull(),
-  isOwn: boolean("is_own").notNull().default(false),
-}, (t) => [
-  index("centrifuge_analysis_history_target_kind_idx").on(t.target, t.kind),
-]);
-
 export const insertAccountMergeSchema = createInsertSchema(accountMerges).omit({ id: true, mergedAt: true });
 export type AccountMerge = typeof accountMerges.$inferSelect;
 export type InsertAccountMerge = z.infer<typeof insertAccountMergeSchema>;
@@ -3016,9 +3006,6 @@ export const insertCentrifugeBlocklistSchema = createInsertSchema(centrifugeBloc
 export type CentrifugeBlocklist = typeof centrifugeBlocklist.$inferSelect;
 export type InsertCentrifugeBlocklist = z.infer<typeof insertCentrifugeBlocklistSchema>;
 
-export const insertCentrifugeAnalysisHistorySchema = createInsertSchema(centrifugeAnalysisHistory).omit({ id: true });
-export type CentrifugeAnalysisHistory = typeof centrifugeAnalysisHistory.$inferSelect;
-export type InsertCentrifugeAnalysisHistory = z.infer<typeof insertCentrifugeAnalysisHistorySchema>;
 
 
 

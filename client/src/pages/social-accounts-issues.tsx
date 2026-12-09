@@ -10,6 +10,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -269,6 +270,7 @@ function ClosedIssues() {
 export default function SocialAccountsIssuesPage() {
   const { toast } = useToast();
   const [showClosed, setShowClosed] = useState(false);
+  const [filter, setFilter] = useState<"all" | "not_found">("all");
   const [toDelete, setToDelete] = useState<IssueRow["account"] | null>(null);
   const { data, isLoading } = useQuery<IssueRow[]>({
     queryKey: OPEN_KEY,
@@ -293,6 +295,7 @@ export default function SocialAccountsIssuesPage() {
 
   const counts = { not_found: 0, private: 0 } as Record<IssueKind, number>;
   for (const r of data ?? []) counts[r.issue.kind as IssueKind]++;
+  const shown = filter === "all" ? data ?? [] : (data ?? []).filter((r) => r.issue.kind === filter);
 
   return (
     <div className="h-full overflow-y-auto">
@@ -301,6 +304,15 @@ export default function SocialAccountsIssuesPage() {
           <h1 className="text-2xl font-semibold" data-testid="text-issues-title">
             Issues
           </h1>
+          <Select value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
+            <SelectTrigger className="w-36 mt-2" data-testid="select-issue-filter">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All</SelectItem>
+              <SelectItem value="not_found">Not found</SelectItem>
+            </SelectContent>
+          </Select>
           <p className="text-sm text-muted-foreground mt-1">
             Accounts the Instagram importer can no longer check. Fix the username, re-check, dismiss, or delete the account.
           </p>
@@ -319,7 +331,8 @@ export default function SocialAccountsIssuesPage() {
             <p className="text-sm text-muted-foreground" data-testid="text-issue-counts">
               {counts.not_found} not found · {counts.private} private
             </p>
-            {data.map((row) => (
+            {shown.length === 0 && <p className="text-sm text-muted-foreground">No issues match this filter.</p>}
+            {shown.map((row) => (
               <IssueCard key={row.issue.id} row={row} onDelete={() => setToDelete(row.account)} />
             ))}
           </div>

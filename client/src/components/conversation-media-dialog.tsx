@@ -103,7 +103,7 @@ export function ConversationMediaDialog({
               messageId: msg.id,
               type: "link",
               url: att.url,
-              title: att.name || "Attachment Link",
+              title: att.fileName || att.name || "Attachment Link",
               sentAt: msg.sentAt,
             });
           }

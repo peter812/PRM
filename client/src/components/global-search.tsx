@@ -1,6 +1,6 @@
 import { formatPersonName, personInitials } from "@shared/person-name";
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
-import { Search as SearchIcon, Sparkles, Calendar, FileText, AtSign, BookOpen, MessageSquare, ChevronDown, LayoutGrid, History, X, Loader2 } from "lucide-react";
+import { Search as SearchIcon, Sparkles, Calendar, FileText, AtSign, BookOpen, MessageSquare, StickyNote, ChevronDown, LayoutGrid, History, X, Loader2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -18,6 +18,8 @@ import {
 import { useLocation } from "wouter";
 import { getInitials } from "@/lib/utils";
 import type { Person, Group, Interaction, Note, SocialAccountWithCurrentProfile, DailyNote, AiChat, MegaSearchResult, UuidLookupResult } from "@shared/schema";
+import type { InstagramNoteHit } from "@shared/search";
+import { withImageSize } from "@shared/image-size";
 import {
   type SearchCategory,
   type SearchPreferences,
@@ -227,6 +229,29 @@ const CATEGORY_RENDERERS: Partial<Record<SearchCategory, CategoryRendererConfig>
       }),
     }),
   },
+  instagramNotes: {
+    getItems: (results) => results?.instagramNotes,
+    getTitle: (n: InstagramNoteHit) => n.text || (n.song ? `♪ ${n.song.title} — ${n.song.artist}` : "Note"),
+    mapRow: (note: InstagramNoteHit, title) => ({
+      testId: `result-instagram-note-${note.id}`,
+      boldTitle: false,
+      subtitle: [`@${note.username}`, note.text && note.song ? `♪ ${note.song.title}` : null].filter(Boolean).join(" · "),
+      leading: note.imageUrl ? (
+        <Avatar className="w-8 h-8">
+          <AvatarImage src={withImageSize(note.imageUrl, 64)} alt={note.username} />
+          <AvatarFallback className="text-xs">{note.username.slice(0, 2).toUpperCase()}</AvatarFallback>
+        </Avatar>
+      ) : <MutedIconCircle icon={StickyNote} />,
+      getSelection: () => ({
+        id: note.id,
+        category: "instagramNotes",
+        title,
+        subtitle: `@${note.username}`,
+        url: `/social-accounts/${note.accountId}/notes`,
+        imageUrl: note.imageUrl,
+      }),
+    }),
+  },
   dailyNotes: {
     getItems: (results) => results?.dailyNotes,
     getTitle: (d: DailyNote) => d.userTitle || d.date,
@@ -338,6 +363,7 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
       key === 'groups' ? 'includeGroups' :
         key === 'interactions' ? 'includeInteractions' :
           key === 'notes' ? 'includeNotes' :
+          key === 'instagramNotes' ? 'includeInstagramNotes' :
             key === 'dailyNotes' ? 'includeDailyNotes' :
               key === 'chats' ? 'includeChats' :
                 'includeSocialProfiles';
@@ -462,6 +488,7 @@ export function GlobalSearch({ onActiveChange }: GlobalSearchProps = {}) {
     (results?.interactions?.length || 0) +
     (results?.notes?.length || 0) +
     (results?.socialProfiles?.length || 0) +
+    (results?.instagramNotes?.length || 0) +
     (results?.dailyNotes?.length || 0) +
     (results?.chats?.length || 0);
 

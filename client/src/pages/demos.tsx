@@ -1,5 +1,5 @@
 import { Link } from "wouter";
-import { Mic, Map as MapIcon, Cloud, SlidersHorizontal, Globe, BookUser, ScanFace, Link2, Trophy, Compass, MessageSquareText } from "lucide-react";
+import { Mic, Map as MapIcon, Cloud, SlidersHorizontal, Globe, BookUser, ScanFace, Link2, Trophy, Compass, MessageSquareText, ImageOff, FileArchive } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function DemosPage() {
@@ -98,6 +98,20 @@ export default function DemosPage() {
               </CardTitle>
               <CardDescription>
                 Every social account bio combined into one word cloud.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </Link>
+
+        <Link href="/demos/message-word-cloud">
+          <Card className="hover:bg-accent cursor-pointer transition-colors">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Cloud className="h-5 w-5" />
+                Message Word Cloud
+              </CardTitle>
+              <CardDescription>
+                Every message across all conversations in one word cloud, with filler words optional.
               </CardDescription>
             </CardHeader>
           </Card>
@@ -210,6 +224,34 @@ export default function DemosPage() {
               </CardTitle>
               <CardDescription>
                 Describe a random person out loud; the confirmed bullet points are saved as a note on their profile.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </Link>
+
+        <Link href="/demos/imageless-posts">
+          <Card className="hover:bg-accent cursor-pointer transition-colors">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ImageOff className="h-5 w-5" />
+                Imageless Posts
+              </CardTitle>
+              <CardDescription>
+                List Instagram posts saved with no images, linked to the post and its account owner.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </Link>
+
+        <Link href="/demos/profile-images-zip">
+          <Card className="hover:bg-accent cursor-pointer transition-colors">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <FileArchive className="h-5 w-5" />
+                Profile Images Zip
+              </CardTitle>
+              <CardDescription>
+                Download a chosen number of public accounts' profile images as a zip file.
               </CardDescription>
             </CardHeader>
           </Card>

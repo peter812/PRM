@@ -82,7 +82,7 @@ async function fetchAccountCommits(centrifugeId: string): Promise<StoredCommit[]
       "GET",
       `/v1/accounts/${encodeURIComponent(centrifugeId)}/commits`,
       {
-        query: { limit: COMMITS_PAGE, includeAnalysis: false, ...(cursor ? { cursor } : {}) },
+        query: { limit: COMMITS_PAGE, ...(cursor ? { cursor } : {}) },
         schema: accountCommitsResponseSchema as unknown as z.ZodType<AccountCommitsResponse>,
       },
     );

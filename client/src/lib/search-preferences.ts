@@ -1,6 +1,6 @@
-import { Users, Users2, Calendar, FileText, AtSign, BookOpen, MessageSquare } from "lucide-react";
+import { Users, Users2, Calendar, FileText, AtSign, BookOpen, MessageSquare, StickyNote } from "lucide-react";
 
-export type SearchCategory = 'people' | 'groups' | 'interactions' | 'notes' | 'socialProfiles' | 'dailyNotes' | 'chats';
+export type SearchCategory = 'people' | 'groups' | 'interactions' | 'notes' | 'socialProfiles' | 'instagramNotes' | 'dailyNotes' | 'chats';
 
 export interface SearchPreferences {
   order: SearchCategory[];
@@ -8,13 +8,14 @@ export interface SearchPreferences {
 }
 
 const DEFAULT_PREFERENCES: SearchPreferences = {
-  order: ['people', 'groups', 'interactions', 'notes', 'socialProfiles', 'dailyNotes', 'chats'],
+  order: ['people', 'groups', 'interactions', 'notes', 'socialProfiles', 'instagramNotes', 'dailyNotes', 'chats'],
   enabled: {
     people: true,
     groups: true,
     interactions: true,
     notes: true,
     socialProfiles: true,
+    instagramNotes: true,
     dailyNotes: true,
     chats: true,
   },
@@ -26,6 +27,7 @@ export const CATEGORY_LABELS: Record<SearchCategory, string> = {
   interactions: 'Interactions',
   notes: 'Notes',
   socialProfiles: 'Social Profiles',
+  instagramNotes: 'Instagram Notes',
   dailyNotes: 'Daily Notes',
   chats: 'Chats',
 };
@@ -36,6 +38,7 @@ export const CATEGORY_ICONS: Record<SearchCategory, typeof Users> = {
   interactions: Calendar,
   notes: FileText,
   socialProfiles: AtSign,
+  instagramNotes: StickyNote,
   dailyNotes: BookOpen,
   chats: MessageSquare,
 };

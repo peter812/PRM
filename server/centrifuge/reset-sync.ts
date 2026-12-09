@@ -45,7 +45,7 @@ const ITEMS: ResetItem[] = [
   {
     label: "centrifuge_sync_state: every key except the endpoint, identity, policies and hide-banned",
     why:
-      "pull/alert cursors, bootstrap step cursors and progress, phash/slide backfill cursors, analysis counters, " +
+      "pull/alert cursors, bootstrap step cursors and progress, phash/slide backfill cursors, " +
       "handshake facts (nickname, share/pull mode, server public key), push/pull errors and times, apply_error:* rows " +
       "and config_synced_endpoint all describe the old server",
     table: "centrifuge_sync_state",
@@ -87,20 +87,6 @@ const ITEMS: ResetItem[] = [
     set: sql`centrifuge_id = NULL, head_commit_hash = NULL`,
   },
   {
-    label: "photos: centrifuge_analysis",
-    why: "analysis kind -> commit hash on the old server",
-    table: "photos",
-    where: sql`centrifuge_analysis <> '{}'::jsonb`,
-    set: sql`centrifuge_analysis = '{}'::jsonb`,
-  },
-  {
-    label: "faces: centrifuge_analysis_id",
-    why: "id of an analysis commit on the old server",
-    table: "faces",
-    where: sql`centrifuge_analysis_id IS NOT NULL`,
-    set: sql`centrifuge_analysis_id = NULL`,
-  },
-  {
     label: "account_merges: merge_commit_hash",
     why: "the merge commit is gone with the server; the merge itself (moved rows, snapshot, origin) is local data and stays",
     table: "account_merges",
@@ -121,13 +107,6 @@ const ITEMS: ResetItem[] = [
     where: REMOTE_HISTORY,
     remoteOnly: true,
   },
-  {
-    label: "centrifuge_analysis_history (pulled, is_own = false): delete",
-    why: "analysis results pulled from the server being wiped",
-    table: "centrifuge_analysis_history",
-    where: sql`NOT is_own`,
-    remoteOnly: true,
-  },
 ];
 
 // Kept, not touched here:
@@ -140,7 +119,6 @@ const ITEMS: ResetItem[] = [
 //   and an old Centrifuge id can't collide with a new uuid.
 // - centrifuge_instances: nickname cache for other instances; kept history rows still name them by uuid.
 // - events (Centrifuge alerts, ban/merge notices): Events the user has already been shown.
-// - centrifuge_analysis_history rows with is_own = true: commit_hash is NOT NULL, so they can't be detached.
 // - Remote history rows keep their commit_hash and author: they are those other instances' commits.
 
 export interface ResetLine {
@@ -194,4 +172,28 @@ export async function resetCentrifugeSyncState(opts: {
     return { dryRun: opts.dryRun, lines, stateKeys };
   };
   return opts.dryRun ? run(db) : db.transaction((tx) => run(tx));
+}
+
+export interface CommitOwnershipResult {
+  historyRows: number;
+}
+
+/**
+ * Makes every pulled commit this instance's own: remote history rows become local rows not yet sent (no hash,
+ * no author). Only while Centrifuge is off; the caller checks.
+ */
+export async function claimAllCommits(): Promise<CommitOwnershipResult> {
+  // DECISION: backfill rows lose the 'centrifuge-backfill' source (it marks them remote); 'migration' pushes as
+  // "bootstrap", the same source commitSource gives 'centrifuge-backfill'.
+  const res = await db.execute(sql`UPDATE social_account_history
+    SET origin = 'local', commit_hash = NULL, author_instance = NULL, author_nickname = NULL,
+      change_source = CASE WHEN change_source = 'centrifuge-backfill' THEN 'migration' ELSE change_source END
+    WHERE ${REMOTE_HISTORY}`);
+  return { historyRows: res.rowCount ?? 0 };
+}
+
+/** Deletes every commit pulled from other instances: the same rows as reset-sync's --drop-remote-history. */
+export async function deleteOthersCommits(): Promise<CommitOwnershipResult> {
+  const res = await db.execute(sql`DELETE FROM social_account_history WHERE ${REMOTE_HISTORY}`);
+  return { historyRows: res.rowCount ?? 0 };
 }

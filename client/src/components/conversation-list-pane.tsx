@@ -1,4 +1,3 @@
-import { formatPersonName } from "@shared/person-name";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -14,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { ConversationAvatar, conversationCounterparts } from "@/components/conversation-avatar";
 import { formatDistanceToNow } from "date-fns";
 import { cn, isSelfMessage } from "@/lib/utils";
 /** Preview text for a conversation's latest message, with media fallbacks */
@@ -26,6 +25,8 @@ function lastMessagePreview(lastMessage: any): string | null {
   const attachments = lastMessage.attachments || [];
   if (attachments.some((a: any) => a.type === "video")) return "🎥 Video";
   if (attachments.some((a: any) => a.type === "audio")) return "🎤 Voice message";
+  const file = attachments.find((a: any) => a.type === "file");
+  if (file) return `📎 ${file.fileName || "Attachment"}`;
   return null;
 }
 
@@ -38,30 +39,6 @@ const CHANNEL_TABS = [
 ];
 
 const PAGE_SIZE = 25;
-
-function participantName(p: any): string | null {
-  if (p.person) return formatPersonName(p.person);
-  if (p.socialAccount) return p.socialAccount.username;
-  return null;
-}
-
-// Name a scoped conversation after who the subject is talking TO — every
-// participant except the subject themself. Perspective mode (other people's
-// profiles) additionally treats the PRM owner, who has no person/account
-// reference on their participant row, as a named counterpart.
-function conversationDisplayName(conv: any, isSubject?: (p: any) => boolean, perspective = false): string {
-  const others = (conv.participants || []).filter((p: any) => !isSubject?.(p));
-
-  if (perspective) {
-    const names = others.map((p: any) => participantName(p) ?? conv.metadata?.ownerName ?? "You");
-    if (names.length > 0) return Array.from(new Set(names)).join(", ");
-    return conv.metadata?.ownerName || "You";
-  }
-
-  if (conv.title) return conv.title;
-  const names = others.map(participantName).filter(Boolean);
-  return Array.from(new Set(names)).join(", ") || "Conversation";
-}
 
 function channelIconFor(type: string) {
   switch (type) {
@@ -142,6 +119,14 @@ export function ConversationListPane({
     (personId != null && p.personId === personId) ||
     (p.socialAccountId != null && subjectAccountIds.has(p.socialAccountId));
 
+  // Load the next page as the list nears its bottom
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (hasMore && !isFetching && el.scrollHeight - el.scrollTop - el.clientHeight < 200) {
+      setLimit((l) => l + PAGE_SIZE);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* Header */}
@@ -203,7 +188,7 @@ export function ConversationListPane({
       </div>
 
       {/* Conversation rows */}
-      <div className="flex-1 overflow-y-auto scrollbar-thin">
+      <div className="flex-1 overflow-y-auto scrollbar-thin" onScroll={handleScroll}>
         {isLoading ? (
           <div className="space-y-1 px-2 py-2">
             {[1, 2, 3, 4, 5].map((i) => (
@@ -230,7 +215,7 @@ export function ConversationListPane({
         ) : (
           <div className="px-2 py-1">
             {conversations.map((conv: any) => {
-              const name = conversationDisplayName(conv, isScoped ? isSubjectParticipant : undefined, perspective);
+              const { name } = conversationCounterparts(conv, isSubjectParticipant, !!perspective);
               const preview = lastMessagePreview(conv.lastMessage);
               // "You:" refers to whoever's viewpoint this list renders — the
               // scoped subject in perspective mode, the PRM user otherwise
@@ -244,14 +229,6 @@ export function ConversationListPane({
               const relativeTime = dateToFormat
                 ? formatDistanceToNow(new Date(dateToFormat), { addSuffix: false })
                 : "";
-              const initials = name
-                .split(/\s+/)
-                .map((w: string) => w[0])
-                .filter(Boolean)
-                .slice(0, 2)
-                .join("")
-                .toUpperCase();
-
               return (
                 <button
                   key={conv.id}
@@ -261,11 +238,7 @@ export function ConversationListPane({
                     selectedId === conv.id ? "bg-primary/10" : "hover:bg-muted/50"
                   )}
                 >
-                  <Avatar className="h-12 w-12 shrink-0">
-                    <AvatarFallback className="bg-muted text-foreground/70 text-sm font-semibold">
-                      {initials || "?"}
-                    </AvatarFallback>
-                  </Avatar>
+                  <ConversationAvatar conv={conv} isSubject={isSubjectParticipant} perspective={!!perspective} />
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -290,18 +263,9 @@ export function ConversationListPane({
               );
             })}
 
-            {hasMore && (
+            {hasMore && isFetching && (
               <div className="flex justify-center py-3">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="rounded-full text-xs"
-                  disabled={isFetching}
-                  onClick={() => setLimit((l) => l + PAGE_SIZE)}
-                >
-                  {isFetching ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
-                  Show more
-                </Button>
+                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
               </div>
             )}
           </div>

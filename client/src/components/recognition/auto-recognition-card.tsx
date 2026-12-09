@@ -21,7 +21,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 
 // Automatic recognition: what to queue for PRM-Compute when prm-stories delivers
-// new stories, posts and profile pictures. Toggles only affect new arrivals;
+// new stories, posts and profile pictures, and when messages are imported. Toggles only affect new arrivals;
 // "Run on existing" queues the unprocessed backlog through the image task queue.
 type AutoRecognitionKind = "profile" | "post" | "story" | "message";
 type AutoRecognitionJob = "face" | "ocr" | "transcribe";
@@ -68,6 +68,8 @@ const AUTO_RECOGNITION_SECTIONS: { kind: AutoRecognitionKind; title: string; nou
   ] },
   { kind: "message", title: "Messages", noun: "message", jobs: [
     { job: "face", label: "Facial recognition", hint: "Detect faces on images sent in imported messages." },
+    { job: "ocr", label: "OCR", hint: "Extract any text in images sent in imported messages." },
+    { job: "transcribe", label: "Videos & audio: speech to text", hint: "Transcribe video and audio attachments of imported messages with Whisper." },
   ] },
 ];
 

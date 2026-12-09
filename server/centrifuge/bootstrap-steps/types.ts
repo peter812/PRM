@@ -1,5 +1,5 @@
 export interface StepResult {
-  step: 1 | 2 | 3 | 4 | 5 | 6;
+  step: 1 | 2 | 3 | 4 | 5;
   done: number;
   skipped: number;
   failed: number;
@@ -22,9 +22,9 @@ export const BOOTSTRAP_KEYS = {
   step1Done: "bootstrap_step1_done",
   step2Cursor: "bootstrap_step2_cursor",
   step3Done: "bootstrap_step3_done",
-  step4Cursor: "bootstrap_step4_cursor",
-  step5Cursor: "bootstrap_step5_cursor",
-  step6Cursor: "bootstrap_step6_cursor",
-  step6Done: "bootstrap_step6_done",
+  // Named, not numbered: these steps were 5 and 6, and reusing those strings would resume from the wrong step's cursor.
+  step4Cursor: "bootstrap_backfill_cursor",
+  step5Cursor: "bootstrap_follows_cursor",
+  step5Done: "bootstrap_follows_done",
   progress: "bootstrap_progress",
 } as const;

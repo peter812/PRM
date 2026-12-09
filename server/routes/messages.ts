@@ -183,7 +183,8 @@ export function registerRoutes(app: any) {
   router.delete("/conversations/delete-all", async (req, res) => {
     try {
       const channelType = (req.query.channelType as string | undefined)?.trim() || undefined;
-      const result = await storage.deleteAllConversations(channelType);
+      const deleteMedia = req.query.deleteMedia === "true";
+      const result = await storage.deleteAllConversations(channelType, { deleteMedia });
       res.json(result);
     } catch (error) {
       console.error("Error deleting conversations:", error);

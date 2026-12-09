@@ -26,7 +26,6 @@ export async function getHandshake(force = false): Promise<HandshakeResponse | n
     setState(STATE_KEYS.nickname, res.nickname),
     setState(STATE_KEYS.shareMode, res.shareMode),
     setState(STATE_KEYS.pullMode, res.pullMode),
-    setState(STATE_KEYS.summariesEnabled, String(res.summariesEnabled)),
     setState(STATE_KEYS.serverPublicKey, res.serverPublicKey),
   ]);
 

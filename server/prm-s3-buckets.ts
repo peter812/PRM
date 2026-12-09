@@ -8,7 +8,7 @@
  */
 
 /** The only key prefixes this app writes; deletes and sweeps never reach outside them. */
-export const STORAGE_KEY_PREFIXES = ["images/", "profiles/", "posts/", "stories/", "media/", "faces/", "references/"];
+export const STORAGE_KEY_PREFIXES = ["images/", "profiles/", "posts/", "stories/", "media/", "files/", "faces/", "references/"];
 
 export type BucketConfig = {
   baseBucket: string;

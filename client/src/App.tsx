@@ -55,11 +55,14 @@ const MapDemo = lazy(() => import("@/pages/map-demo"));
 const GoogleMapPage = lazy(() => import("@/pages/google-map"));
 const WordCloudDemo = lazy(() => import("@/pages/word-cloud-demo"));
 const BioWordCloudDemo = lazy(() => import("@/pages/bio-word-cloud-demo"));
+const MessageWordCloudDemo = lazy(() => import("@/pages/message-word-cloud-demo"));
 const ImageSummaryWordCloudDemo = lazy(() => import("@/pages/image-summary-word-cloud-demo"));
 const OllamaParamsDemo = lazy(() => import("@/pages/ollama-params-demo"));
 const AiChatDemo = lazy(() => import("@/pages/ai-chat-demo"));
 const EventsPage = lazy(() => import("@/pages/events"));
 const RosterImportDemo = lazy(() => import("@/pages/roster-import-demo"));
+const ImagelessPostsDemo = lazy(() => import("@/pages/imageless-posts-demo"));
+const ProfileImagesZipDemo = lazy(() => import("@/pages/profile-images-zip-demo"));
 const ReferencesPage = lazy(() => import("@/pages/references"));
 const DemosPage = lazy(() => import("@/pages/demos"));
 const GamesPage = lazy(() => import("@/pages/games"));
@@ -246,6 +249,7 @@ function Router() {
         <ProtectedRoute path="/demos/google-map" component={GoogleMapPage} />
         <ProtectedRoute path="/demos/word-cloud" component={WordCloudDemo} />
         <ProtectedRoute path="/demos/bio-word-cloud" component={BioWordCloudDemo} />
+        <ProtectedRoute path="/demos/message-word-cloud" component={MessageWordCloudDemo} />
         <ProtectedRoute path="/demos/image-summary-word-cloud" component={ImageSummaryWordCloudDemo} />
         <ProtectedRoute path="/demos/ollama-params" component={OllamaParamsDemo} />
         <ProtectedRoute path="/demos/event-log" component={() => <Redirect to="/events" />} />
@@ -255,6 +259,8 @@ function Router() {
         <ProtectedRoute path="/demos/political-leaning" component={PoliticalLeaningGamePage} />
         <ProtectedRoute path="/demos/account-matching" component={AccountMatching} />
         <ProtectedRoute path="/demos/describe-me" component={DescribeMePage} />
+        <ProtectedRoute path="/demos/imageless-posts" component={ImagelessPostsDemo} />
+        <ProtectedRoute path="/demos/profile-images-zip" component={ProfileImagesZipDemo} />
         <ProtectedRoute path="/ai-chat-demo/:id?" component={AiChatDemo} />
         <ProtectedRoute path="/image/:id" component={ImageDetailPage} />
         <ProtectedRoute path="/images" component={ImagesListPage} />

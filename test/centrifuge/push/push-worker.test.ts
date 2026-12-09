@@ -180,13 +180,13 @@ describe("push worker", () => {
           tx,
           {
             localEntityId: id,
-            entityType: "analysis",
+            entityType: "follow_batch",
             entityId: id,
             source: "prm-compute",
             observedAt: new Date().toISOString(),
             ops: [{ op: "set", field: "bio", from: null, to: `n${i}` }],
           } as never,
-          "analysis",
+          "observation",
         );
       }
     });

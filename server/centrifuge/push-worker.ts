@@ -127,7 +127,7 @@ function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Local entity id → Centrifuge id, by entity type. Analysis, merge and unmerge drafts already carry theirs. */
+/** Local entity id → Centrifuge id, by entity type. Merge and unmerge drafts already carry theirs. */
 async function cfEntityId(draft: StoredDraft): Promise<string> {
   switch (draft.entityType) {
     case "social_account":
@@ -278,7 +278,7 @@ async function applyAccepted(
       .set({ headCommitHash: hash, ...(draft.isCreate && serverEntityId ? { centrifugeId: serverEntityId } : {}) })
       .where(eq(instagramHighlights.id, draft.localEntityId));
   }
-  // follow_batch, analysis, merge: the account's own head doesn't move.
+  // follow_batch, merge: the account's own head doesn't move.
 
   if (draft.historyId) {
     await tx
@@ -392,8 +392,8 @@ async function cycle(stats: PushStats, gen: number): Promise<boolean> {
     }
     const commit = sign(toUnsigned(draft, entityId, parent));
     commits.push(commit);
-    // follow_batch and analysis are observations the server keeps off the entity's chain.
-    if (draft.entityType !== "follow_batch" && draft.entityType !== "analysis") {
+    // Follow batches are observations the server keeps off the entity's chain.
+    if (draft.entityType !== "follow_batch") {
       heads.set(key, commit.hash);
       lastIndex.set(key, i);
     }

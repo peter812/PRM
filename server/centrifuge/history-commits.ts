@@ -56,8 +56,6 @@ function describe(
     }
     case "highlight":
       return { title: draft.isCreate ? "Highlight added" : "Highlight updated", summary: draft.isCreate ? null : fieldList(ops), link: null };
-    case "analysis":
-      return { title: "Analysis", summary: fieldList(ops), link: null };
     case "social_account": {
       if (draft.isCreate) {
         const stub = ops.some((o) => o.field === "is_stub" && o.to === true);

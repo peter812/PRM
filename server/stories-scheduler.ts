@@ -552,6 +552,61 @@ export function kickManualTrackingJobsAfterRun(): void {
 }
 
 /**
+ * The service lowers its `running` flag just before it sends the closing
+ * manifest, so it reports idle briefly at the end of every run. Only a run its
+ * service has reported idle for this long is taken as abandoned.
+ */
+const IDLE_GRACE_MS = 3 * 60_000;
+/** Run id → when its service first reported idle while PRM still had the run open. */
+const idleSince = new Map<string, number>();
+
+/** Whether the importer's service is reachable and running nothing; null when it can't be asked. */
+async function serviceIdle(importer: StoryImporter): Promise<boolean | null> {
+  const base = storiesServiceUrl(importer);
+  if (!base) return null;
+  try {
+    await assertSafeServiceUrl(base);
+    const res = await fetch(`${base}/status`, { method: "POST", headers: storiesServiceHeaders(importer), redirect: "error", signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { running?: unknown };
+    return body.running === false;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A service restarted mid-run comes back idle and never sends that run's
+ * manifest, and the run would block its importer until the token expires
+ * (up to 6 h). Close a run once its service has reported idle for IDLE_GRACE_MS.
+ */
+async function reapAbandonedRuns(now: Date): Promise<{ id: string; kind: string }[]> {
+  const open = await db
+    .select({ run: storyScrapeRuns, importer: storyImporters })
+    .from(storyScrapeRuns)
+    .innerJoin(storyImporters, eq(storyImporters.id, storyScrapeRuns.importerId))
+    .where(inArray(storyScrapeRuns.status, ["starting", "running"]));
+  for (const id of idleSince.keys()) if (!open.some((o) => o.run.id === id)) idleSince.delete(id);
+  const abandoned: string[] = [];
+  for (const { run, importer } of open) {
+    if (!(await serviceIdle(importer))) {
+      idleSince.delete(run.id);
+      continue;
+    }
+    const since = idleSince.get(run.id) ?? now.getTime();
+    idleSince.set(run.id, since);
+    if (now.getTime() - since >= IDLE_GRACE_MS) abandoned.push(run.id);
+  }
+  if (abandoned.length === 0) return [];
+  abandoned.forEach((id) => idleSince.delete(id));
+  return db
+    .update(storyScrapeRuns)
+    .set({ status: "error", error: "service went idle without sending the run's manifest", finishedAt: now, tokenHash: null, tokenExpiresAt: null })
+    .where(and(inArray(storyScrapeRuns.id, abandoned), inArray(storyScrapeRuns.status, ["starting", "running"])))
+    .returning({ id: storyScrapeRuns.id, kind: storyScrapeRuns.kind });
+}
+
+/**
  * A run whose manifest never came (the service died mid-run) would otherwise
  * stay "running" forever, and with it its jobs — and no manifest means nothing
  * kicks the next manual run, so a draining batch would stall. Once the run's
@@ -559,11 +614,12 @@ export function kickManualTrackingJobsAfterRun(): void {
  * releases any jobs orphaned between claiming and attaching to a run.
  */
 async function reapStaleRuns(now: Date): Promise<void> {
-  const stale = await db
+  const expired = await db
     .update(storyScrapeRuns)
     .set({ status: "error", error: "no manifest before the run's token expired", finishedAt: now, tokenHash: null, tokenExpiresAt: null })
     .where(and(inArray(storyScrapeRuns.status, ["starting", "running"]), lt(storyScrapeRuns.tokenExpiresAt, now)))
     .returning({ id: storyScrapeRuns.id, kind: storyScrapeRuns.kind });
+  const stale = [...expired, ...(await reapAbandonedRuns(now))];
   for (const run of stale) {
     log(`[Stories] ${run.kind} run ${run.id} never finished; closing it out`);
     if (run.kind === "tracking") await failUnfinishedJobs(run.id, "error");

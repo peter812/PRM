@@ -255,11 +255,12 @@ export function registerRoutes(app: Express) {
         const sortBy = (req.query.sortBy as string) || 'relationship';
         const includeTps = req.query.includeTps === '1';
         const starredOnly = req.query.starred === 'true';
+        const hasPhoneOnly = req.query.hasPhone === 'true';
 
         // Get ME person ID to filter relationships
         const mePersonId = (await storage.getMePersonId()) ?? undefined;
 
-        const people = await storage.getPeoplePaginated(offset, limit, mePersonId, sortBy, includeTps, starredOnly);
+        const people = await storage.getPeoplePaginated(offset, limit, mePersonId, sortBy, includeTps, starredOnly, hasPhoneOnly);
         res.json(people);
       } catch (error) {
         console.error("Error fetching paginated people:", error);

@@ -285,6 +285,7 @@ export default function GroupProfile() {
               groupId={group.id}
               subGroups={group.subGroups || []}
               parentGroupMembers={group.memberDetails || []}
+              parentGroupMemberIds={group.members || []}
               selectedSubGroupId={subGroupId || null}
               onSelectSubGroup={(sgId) => {
                 navigate(sgId ? `/group/${group.id}/subgroup/${sgId}` : `/group/${group.id}`);

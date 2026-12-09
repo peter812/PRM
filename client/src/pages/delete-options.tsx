@@ -383,7 +383,6 @@ const DESTRUCTIVE_ACTIONS: DestructiveActionDescriptor[] = [
     dialogDescription: "This will permanently delete message conversations and their full history.",
     warnings: [
       "Selected conversations, their messages, and attachments metadata are permanently deleted",
-      "Imported media files are not removed from storage",
       "People, social accounts, and other data are unaffected",
     ],
     confirmGate: "switch",
@@ -393,18 +392,34 @@ const DESTRUCTIVE_ACTIONS: DestructiveActionDescriptor[] = [
     pendingButtonLabel: "Deleting...",
     confirmButtonTestId: "button-delete-messages",
     hasChannelSelect: true,
+    extraSwitch: {
+      id: "delete-message-media",
+      label: "Delete associated media from storage",
+      description:
+        "Permanently deletes the photos, videos, audio, and files (PDFs, contacts…) imported with these messages from PRM-S3 storage and the photos database. Anything still used elsewhere is kept.",
+      defaultValue: true,
+      testId: "switch-delete-message-media",
+      mutedBox: true,
+    },
     errorTitle: "Delete Failed",
     errorFallback: "Failed to delete messages",
-    execute: ({ channel }) => {
-      const qs = channel !== "all" ? `?channelType=${encodeURIComponent(channel)}` : "";
-      return apiJson("DELETE", `/api/conversations/delete-all${qs}`);
+    execute: ({ channel, extraSwitch: deleteMedia }) => {
+      const params = new URLSearchParams();
+      if (channel !== "all") params.set("channelType", channel);
+      if (deleteMedia) params.set("deleteMedia", "true");
+      const qs = params.toString();
+      return apiJson("DELETE", `/api/conversations/delete-all${qs ? `?${qs}` : ""}`);
     },
-    formatSuccessToast: (data) => ({
-      title: "Messages Deleted",
-      description: `Deleted ${data.conversations} conversation(s) and ${data.messages} message(s).`,
-    }),
+    formatSuccessToast: (data) => {
+      let description = `Deleted ${data.conversations} conversation(s) and ${data.messages} message(s).`;
+      if (data.deletedFiles || data.deletedPhotos) {
+        description += ` ${data.deletedFiles} media file(s) and ${data.deletedPhotos} photo record(s) deleted from storage.`;
+      }
+      return { title: "Messages Deleted", description };
+    },
     invalidate: (qc) => {
       qc.invalidateQueries({ queryKey: ["/api/conversations/paginated"] });
+      qc.invalidateQueries({ queryKey: ["/api/photos"] });
     },
   },
   {

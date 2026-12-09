@@ -21,6 +21,7 @@ import { BannedAccountsSection } from "@/components/centrifuge/banned-accounts-s
 import { BootstrapControls } from "@/components/centrifuge/bootstrap-controls";
 import { EndpointSettingsCard } from "@/components/centrifuge/endpoint-settings-card";
 import { PoliciesCard } from "@/components/centrifuge/policies-card";
+import { CommitOwnershipCard } from "@/components/centrifuge/commit-ownership-card";
 
 const commits = (n: number) => `${n} ${n === 1 ? "commit" : "commits"}`;
 
@@ -146,6 +147,7 @@ export default function CentrifugeSettingsPage() {
         {header}
         <EndpointSettingsCard />
         <PoliciesCard />
+        <CommitOwnershipCard connected={false} />
       </div>
     );
   }
@@ -160,6 +162,8 @@ export default function CentrifugeSettingsPage() {
       <EndpointSettingsCard />
 
       <PoliciesCard />
+
+      <CommitOwnershipCard connected />
 
       {/* 1. Connection */}
       <Card>
@@ -201,10 +205,6 @@ export default function CentrifugeSettingsPage() {
               <span className="text-muted-foreground">Pull mode:</span>{" "}
               <Badge variant="outline">{status.pullMode ?? "—"}</Badge>
             </div>
-            <div>
-              <span className="text-muted-foreground">Summaries:</span>{" "}
-              <Badge variant="outline">{status.summariesEnabled ? "On" : "Off"}</Badge>
-            </div>
           </div>
           {status.contentRefs && (
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t" data-testid="centrifuge-content-refs-status">
@@ -222,10 +222,10 @@ export default function CentrifugeSettingsPage() {
               ))}
             </div>
           )}
-          {/* DECISION: There's no data-port route to change shareMode, pullMode, or summariesEnabled.
+          {/* DECISION: There's no data-port route to change shareMode or pullMode.
               PLAN §6.1 says pull mode can be set in PRM Settings; that needs a new Centrifuge route and is left for later. */}
           <p className="text-xs text-muted-foreground">
-            Share mode, pull mode and summary work are set by your Centrifuge admin.
+            Share mode and pull mode are set by your Centrifuge admin.
           </p>
         </CardContent>
       </Card>
@@ -353,32 +353,7 @@ export default function CentrifugeSettingsPage() {
         </CardContent>
       </Card>
 
-      {/* 5. Analysis */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Analysis</CardTitle>
-        </CardHeader>
-        <CardContent className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-          <div>
-            <div className="text-xs text-muted-foreground">Skipped (existing)</div>
-            <div className="font-semibold">{status.analysis?.skippedExisting ?? 0}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Open claims</div>
-            <div className="font-semibold">{status.analysis?.openClaims ?? 0}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Results pushed</div>
-            <div className="font-semibold">{status.analysis?.pushed ?? 0}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted-foreground">Summaries enabled</div>
-            <div className="font-semibold">{status.summariesEnabled ? "Yes" : "No"}</div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 6. Parked accounts */}
+      {/* 5. Parked accounts */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Parked accounts</CardTitle>
@@ -408,7 +383,7 @@ export default function CentrifugeSettingsPage() {
         </CardContent>
       </Card>
 
-      {/* 7. Deleted accounts */}
+      {/* 6. Deleted accounts */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
@@ -451,12 +426,12 @@ export default function CentrifugeSettingsPage() {
         </CardContent>
       </Card>
 
-      {/* 8. Banned accounts */}
+      {/* 7. Banned accounts */}
       <div id="centrifuge-banned-section" />
       {/* Sub-plan 24 renders <BannedAccountsSection /> here. */}
       <BannedAccountsSection />
 
-      {/* 9. Search results */}
+      {/* 8. Search results */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Search results</CardTitle>

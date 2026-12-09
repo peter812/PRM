@@ -20,6 +20,9 @@ import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { useDebounce } from "@/hooks/use-debounce";
 import {
   Dialog,
   DialogContent,
@@ -46,6 +49,8 @@ interface SubGroupsTabProps {
   groupId: string;
   subGroups: SubGroup[];
   parentGroupMembers?: Person[];
+  /** The parent group's raw member id list; externals are merged into it. */
+  parentGroupMemberIds?: string[];
   selectedSubGroupId?: string | null;
   onSelectSubGroup?: (id: string | null) => void;
 }
@@ -54,6 +59,7 @@ export function SubGroupsTab({
   groupId,
   subGroups = [],
   parentGroupMembers = [],
+  parentGroupMemberIds = [],
   selectedSubGroupId,
   onSelectSubGroup,
 }: SubGroupsTabProps) {
@@ -135,17 +141,34 @@ export function SubGroupsTab({
   });
 
   const addMembersMutation = useMutation({
-    mutationFn: async ({ subGroupId, newMemberIds }: { subGroupId: string; newMemberIds: string[] }) => {
+    mutationFn: async ({
+      subGroupId,
+      newMemberIds,
+      externalIds,
+    }: {
+      subGroupId: string;
+      newMemberIds: string[];
+      externalIds: string[];
+    }) => {
       const targetSg = subGroups.find((s) => s.id === subGroupId);
       if (!targetSg) return;
+      // People from outside the group join the group first, then the sub group.
+      if (externalIds.length > 0) {
+        await apiRequest("PATCH", `/api/groups/${groupId}`, {
+          members: Array.from(new Set([...parentGroupMemberIds, ...externalIds])),
+        });
+      }
       const updatedMembers = Array.from(new Set([...(targetSg.members || []), ...newMemberIds]));
       return await apiRequest("PATCH", `/api/subgroups/${subGroupId}`, {
         members: updatedMembers,
       });
     },
-    onSuccess: () => {
+    onSuccess: (_data, { externalIds }) => {
       queryClient.invalidateQueries({ queryKey: ["/api/groups", groupId] });
       queryClient.invalidateQueries({ queryKey: ["/api/groups", groupId, "subgroups"] });
+      if (externalIds.length > 0) {
+        queryClient.invalidateQueries({ queryKey: ["/api/groups"] });
+      }
       setIsAddMembersOpen(false);
       toast({
         title: "Success",
@@ -390,10 +413,12 @@ export function SubGroupsTab({
           onOpenChange={setIsAddMembersOpen}
           currentMemberIds={activeSubGroup.members || []}
           parentGroupMembers={parentGroupMembers}
-          onAddMembers={(ids) =>
+          parentGroupMemberIds={parentGroupMemberIds}
+          onAddMembers={(ids, externalIds) =>
             addMembersMutation.mutate({
               subGroupId: activeSubGroup.id,
               newMemberIds: ids,
+              externalIds,
             })
           }
           isPending={addMembersMutation.isPending}
@@ -634,12 +659,18 @@ export function SubGroupsTab({
   );
 }
 
+/** A person row in the picker: a full group member, or a slimmer /api/people/search hit. */
+type PickerPerson = Pick<Person, "id" | "firstName" | "lastName" | "imageUrl"> &
+  Partial<Pick<Person, "nickname" | "company" | "title">>;
+
 interface AddSubGroupMembersModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentMemberIds: string[];
   parentGroupMembers: Person[];
-  onAddMembers: (memberIds: string[]) => void;
+  parentGroupMemberIds: string[];
+  /** externalIds: the selected people who are not yet in the parent group. */
+  onAddMembers: (memberIds: string[], externalIds: string[]) => void;
   isPending: boolean;
 }
 
@@ -648,115 +679,169 @@ function AddSubGroupMembersModal({
   onOpenChange,
   currentMemberIds,
   parentGroupMembers,
+  parentGroupMemberIds,
   onAddMembers,
   isPending,
 }: AddSubGroupMembersModalProps) {
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // Keyed by id so an external pick stays selected when the search text changes.
+  const [selected, setSelected] = useState<Map<string, PickerPerson>>(new Map());
   const [searchQuery, setSearchQuery] = useState("");
+  const [alwaysShowExternal, setAlwaysShowExternal] = useState(false);
+  const debouncedQuery = useDebounce(searchQuery.trim(), 250);
 
-  const { data: allPeople = [] } = useQuery<Person[]>({
-    queryKey: ["/api/people"],
-    enabled: open && parentGroupMembers.length === 0,
-  });
+  const groupIdSet = useMemo(() => new Set(parentGroupMemberIds), [parentGroupMemberIds]);
+  const currentIdSet = useMemo(() => new Set(currentMemberIds), [currentMemberIds]);
 
-  const candidatePeople = parentGroupMembers.length > 0 ? parentGroupMembers : allPeople;
-  const availablePeople = candidatePeople.filter((p) => !currentMemberIds.includes(p.id));
+  const availablePeople = parentGroupMembers.filter((p) => !currentIdSet.has(p.id));
 
-  const filteredPeople = availablePeople.filter((person) => {
-    const query = searchQuery.toLowerCase();
-    return (
+  const query = searchQuery.toLowerCase();
+  const filteredPeople = availablePeople.filter(
+    (person) =>
       person.firstName.toLowerCase().includes(query) ||
       person.lastName.toLowerCase().includes(query) ||
       person.email?.toLowerCase().includes(query) ||
-      person.company?.toLowerCase().includes(query)
-    );
+      person.company?.toLowerCase().includes(query),
+  );
+
+  const wantExternal =
+    open && debouncedQuery.length > 0 && (alwaysShowExternal || filteredPeople.length === 0);
+
+  const { data: searchHits = [], isFetching: isSearching } = useQuery<PickerPerson[]>({
+    queryKey: ["/api/people/search", { q: debouncedQuery, limit: 50 }],
+    enabled: wantExternal,
   });
 
-  const toggleSelection = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
+  const externalPeople = wantExternal
+    ? searchHits.filter((p) => !groupIdSet.has(p.id) && !currentIdSet.has(p.id))
+    : [];
+
+  const reset = () => {
+    setSelected(new Map());
+    setSearchQuery("");
+    setAlwaysShowExternal(false);
+  };
+
+  const handleOpenChange = (isOpen: boolean) => {
+    if (!isOpen) reset();
+    onOpenChange(isOpen);
+  };
+
+  const toggleSelection = (person: PickerPerson) => {
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (next.has(person.id)) next.delete(person.id);
+      else next.set(person.id, person);
+      return next;
+    });
   };
 
   const handleSubmit = () => {
-    if (selectedIds.length > 0) {
-      onAddMembers(selectedIds);
-      setSelectedIds([]);
-      setSearchQuery("");
-    }
+    if (selected.size === 0) return;
+    const ids = Array.from(selected.keys());
+    onAddMembers(
+      ids,
+      ids.filter((id) => !groupIdSet.has(id)),
+    );
+    reset();
   };
 
+  const renderRow = (person: PickerPerson, external: boolean) => {
+    const isSelected = selected.has(person.id);
+    const subtitle = person.company || person.title;
+    return (
+      <div
+        key={person.id}
+        onClick={() => toggleSelection(person)}
+        className={`flex items-center gap-3 p-2 rounded-md cursor-pointer hover:bg-muted/60 transition-colors ${
+          isSelected ? "bg-primary/10 font-medium" : ""
+        }`}
+        data-testid={`option-add-subgroup-modal-member-${person.id}`}
+      >
+        <Avatar className="w-8 h-8">
+          {person.imageUrl && (
+            <AvatarImage src={person.imageUrl} alt={formatPersonName(person)} />
+          )}
+          <AvatarFallback className="text-xs">{personInitials(person)}</AvatarFallback>
+        </Avatar>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <p className="text-sm truncate">{formatPersonName(person)}</p>
+            {external && (
+              <Badge
+                variant="secondary"
+                className="shrink-0 px-1.5 py-0 text-[10px] font-normal text-muted-foreground"
+                data-testid={`badge-external-${person.id}`}
+              >
+                <span className="hidden sm:inline">External</span>
+                <span className="sm:hidden">Ext</span>
+              </Badge>
+            )}
+          </div>
+          {subtitle && <p className="text-xs text-muted-foreground truncate">{subtitle}</p>}
+        </div>
+        {isSelected && (
+          <Badge variant="default" className="text-xs">
+            Selected
+          </Badge>
+        )}
+      </div>
+    );
+  };
+
+  const nothingShown = filteredPeople.length === 0 && externalPeople.length === 0;
+  const searchPending =
+    wantExternal && (isSearching || debouncedQuery !== searchQuery.trim());
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Add Members to Sub Group</DialogTitle>
           <DialogDescription>
-            Select people from this group to assign ({selectedIds.length} selected)
+            Select people to assign ({selected.size} selected)
           </DialogDescription>
         </DialogHeader>
 
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search people..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-9"
-            data-testid="input-search-add-subgroup-modal-members"
-          />
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search people..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-9"
+              data-testid="input-search-add-subgroup-modal-members"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="always-show-external"
+              checked={alwaysShowExternal}
+              onCheckedChange={(v) => setAlwaysShowExternal(v === true)}
+              data-testid="checkbox-always-show-external"
+            />
+            <Label htmlFor="always-show-external" className="text-xs font-normal text-muted-foreground">
+              Always show external
+            </Label>
+          </div>
         </div>
 
         <ScrollArea className="h-72 border rounded-md p-2">
           <div className="space-y-1.5">
-            {filteredPeople.map((person) => {
-              const isSelected = selectedIds.includes(person.id);
-              return (
-                <div
-                  key={person.id}
-                  onClick={() => toggleSelection(person.id)}
-                  className={`flex items-center gap-3 p-2 rounded-md cursor-pointer hover:bg-muted/60 transition-colors ${
-                    isSelected ? "bg-primary/10 font-medium" : ""
-                  }`}
-                  data-testid={`option-add-subgroup-modal-member-${person.id}`}
-                >
-                  <Avatar className="w-8 h-8">
-                    {person.imageUrl && (
-                      <AvatarImage
-                        src={person.imageUrl}
-                        alt={formatPersonName(person)}
-                      />
-                    )}
-                    <AvatarFallback className="text-xs">
-                      {personInitials(person)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm">
-                      {formatPersonName(person)}
-                    </p>
-                    {person.company && (
-                      <p className="text-xs text-muted-foreground truncate">
-                        {person.company}
-                      </p>
-                    )}
-                  </div>
-                  {isSelected && (
-                    <Badge variant="default" className="text-xs">
-                      Selected
-                    </Badge>
-                  )}
-                </div>
-              );
-            })}
-            {availablePeople.length === 0 && (
-              <p className="text-sm text-muted-foreground text-center py-8">
-                All group members are already in this sub group
-              </p>
+            {filteredPeople.map((person) => renderRow(person, false))}
+            {externalPeople.length > 0 && filteredPeople.length > 0 && (
+              <p className="px-2 pt-2 text-xs font-medium text-muted-foreground">External</p>
             )}
-            {availablePeople.length > 0 && filteredPeople.length === 0 && (
+            {externalPeople.map((person) => renderRow(person, true))}
+            {nothingShown && (
               <p className="text-sm text-muted-foreground text-center py-8">
-                No people found matching "{searchQuery}"
+                {searchPending
+                  ? "Searching all people..."
+                  : searchQuery
+                    ? `No people found matching "${searchQuery}"`
+                    : availablePeople.length === 0
+                      ? "Search to add people from outside this group"
+                      : null}
               </p>
             )}
           </div>
@@ -766,10 +851,7 @@ function AddSubGroupMembersModal({
           <Button
             type="button"
             variant="outline"
-            onClick={() => {
-              setSelectedIds([]);
-              onOpenChange(false);
-            }}
+            onClick={() => handleOpenChange(false)}
             className="flex-1"
             data-testid="button-cancel-add-subgroup-modal"
           >
@@ -778,13 +860,13 @@ function AddSubGroupMembersModal({
           <Button
             type="button"
             onClick={handleSubmit}
-            disabled={isPending || selectedIds.length === 0}
+            disabled={isPending || selected.size === 0}
             className="flex-1"
             data-testid="button-confirm-add-subgroup-modal"
           >
             {isPending
               ? "Adding..."
-              : `Add ${selectedIds.length} Member${selectedIds.length !== 1 ? "s" : ""}`}
+              : `Add ${selected.size} Member${selected.size !== 1 ? "s" : ""}`}
           </Button>
         </div>
       </DialogContent>

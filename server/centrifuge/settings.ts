@@ -50,7 +50,6 @@ const ENDPOINT_STATE_KEYS = [
   STATE_KEYS.nickname,
   STATE_KEYS.shareMode,
   STATE_KEYS.pullMode,
-  STATE_KEYS.summariesEnabled,
   STATE_KEYS.serverPublicKey,
   STATE_KEYS.lastPushError,
   STATE_KEYS.lastPullError,

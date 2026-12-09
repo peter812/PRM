@@ -1,12 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { Phone, ExternalLink, MicOff, FileX, X, Instagram } from "lucide-react";
+import { useRef, useState } from "react";
+import { Phone, ExternalLink, MicOff, FileX, X, Instagram, FileText, Download, Play } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { MessageAttachment, MessageMetadata } from "@shared/schema";
 import { withImageSize } from "@shared/image-size";
+import { useHoldToExpand } from "@/hooks/use-hold-to-expand";
+import { MessageMediaDialog, type MessageMedia } from "@/components/message-media-dialog";
 
 // Image by photo UUID. The message payload embeds the serving URL; the photos
-// API is only hit for messages that predate that field.
-function MessageImage({ photoId, location }: { photoId: string; location?: string }) {
+// API is only hit for messages that predate that field. Click opens the info
+// modal; press and hold enlarges it in place.
+function MessageImage({ photoId, location, onOpen }: { photoId: string; location?: string; onOpen: (m: MessageMedia) => void }) {
+  const box = useRef<HTMLDivElement>(null);
   const { data: photo } = useQuery<{ id: string; location: string }>({
     queryKey: [`/api/photos/${photoId}`],
     queryFn: async () => {
@@ -17,29 +22,33 @@ function MessageImage({ photoId, location }: { photoId: string; location?: strin
     enabled: !location,
     initialData: location ? { id: photoId, location } : undefined,
   });
+  const hold = useHoldToExpand(box, withImageSize(photo?.location, "max"));
 
   if (!photo?.location) {
     return <div className="h-24 w-24 bg-muted animate-pulse rounded" />;
   }
 
   return (
-    <a
-      href={photo.location}
-      target="_blank"
-      rel="noreferrer"
-      className="block overflow-hidden rounded border hover:opacity-90 transition-opacity"
+    <div
+      ref={box}
+      {...hold.handlers}
+      onClick={() => onOpen({ kind: "photo", photoId, location: photo.location })}
+      className="block overflow-hidden rounded border hover:opacity-90 transition-opacity cursor-pointer select-none"
+      data-testid="message-image"
     >
       <img
         src={withImageSize(photo.location, 360)}
         alt="Attachment"
         loading="lazy"
+        draggable={false}
         className="max-h-60 max-w-full object-cover rounded"
       />
-    </a>
+      {hold.overlay}
+    </div>
   );
 }
 
-function AttachmentView({ attachment }: { attachment: MessageAttachment }) {
+function AttachmentView({ attachment, onOpen }: { attachment: MessageAttachment; onOpen: (m: MessageMedia) => void }) {
   if (attachment.unavailable || !attachment.url) {
     const label =
       attachment.type === "audio"
@@ -58,22 +67,75 @@ function AttachmentView({ attachment }: { attachment: MessageAttachment }) {
 
   if (attachment.type === "video") {
     return (
-      <video
-        controls
-        preload="metadata"
-        className="max-w-full max-h-72 rounded-lg border bg-black"
-        src={attachment.url}
-      />
+      <div className="space-y-1">
+        {/* A still preview: clicking opens the info modal, which plays it */}
+        <button
+          type="button"
+          onClick={() => onOpen({ kind: "video", attachment })}
+          className="relative block rounded-lg overflow-hidden border bg-black group/video"
+          title="Play video"
+          data-testid="message-video"
+        >
+          <video preload="metadata" muted playsInline className="max-w-full max-h-72 pointer-events-none" src={attachment.url} />
+          <span className="absolute inset-0 flex items-center justify-center">
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-white group-hover/video:bg-black/80 transition-colors">
+              <Play className="h-5 w-5 fill-current ml-0.5" />
+            </span>
+          </span>
+        </button>
+        <AttachmentTranscript attachment={attachment} />
+      </div>
     );
   }
 
   if (attachment.type === "audio") {
-    return <audio controls preload="metadata" className="max-w-full h-10" src={attachment.url} />;
+    return (
+      <div className="space-y-1">
+        <audio controls preload="metadata" className="max-w-full h-10" src={attachment.url} />
+        <AttachmentTranscript attachment={attachment} />
+      </div>
+    );
   }
 
+  return <FileAttachment attachment={attachment} />;
+}
+
+// Speech-to-text under a video/audio player; nothing until a transcript with words exists
+function AttachmentTranscript({ attachment }: { attachment: MessageAttachment }) {
+  const text = attachment.transcript?.text?.trim();
+  if (!text) return null;
   return (
-    <a href={attachment.url} target="_blank" rel="noreferrer" className="text-xs underline">
-      Attachment
+    <details className="text-xs" data-testid="attachment-transcript">
+      <summary className="cursor-pointer select-none opacity-70 hover:opacity-100">Transcript</summary>
+      <p className="mt-1 whitespace-pre-wrap opacity-90">{text}</p>
+    </details>
+  );
+}
+
+function formatBytes(bytes: number | undefined): string | null {
+  if (!bytes) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// PDFs, contact cards, RAW photos…: a download card, never opened in the page
+function FileAttachment({ attachment }: { attachment: MessageAttachment }) {
+  const name = attachment.fileName || "Attachment";
+  const details = [attachment.mimeType, formatBytes(attachment.sizeBytes)].filter(Boolean).join(" · ");
+  return (
+    <a
+      href={attachment.url}
+      download={name}
+      title={`Download ${name}`}
+      className="flex items-center gap-2.5 rounded-lg border border-current/20 bg-background/10 px-3 py-2 text-xs hover:opacity-90 transition-opacity"
+    >
+      <FileText className="h-4 w-4 shrink-0 opacity-80" />
+      <div className="min-w-0 flex-1">
+        <div className="font-medium truncate">{name}</div>
+        {details && <div className="opacity-70 truncate">{details}</div>}
+      </div>
+      <Download className="h-3.5 w-3.5 shrink-0 opacity-70" />
     </a>
   );
 }
@@ -128,6 +190,7 @@ export function MessageBubble({ msg, isSelf, senderName, hideSender, timestamp, 
   const attachments = (msg.attachments || []) as MessageAttachment[];
   const reactions = metadata.reactions || [];
   const isCall = metadata.callDurationSec !== undefined;
+  const [openMedia, setOpenMedia] = useState<MessageMedia | null>(null);
 
   // Calls render as a centered event chip, not a speech bubble
   if (isCall) {
@@ -174,7 +237,7 @@ export function MessageBubble({ msg, isSelf, senderName, hideSender, timestamp, 
         {msg.imageUuids && msg.imageUuids.length > 0 && (
           <div className="mt-2.5 grid gap-1.5 grid-cols-1 sm:grid-cols-2">
             {msg.imageUuids.map((uuid: string) => (
-              <MessageImage key={uuid} photoId={uuid} location={msg.imageLocations?.[uuid]} />
+              <MessageImage key={uuid} photoId={uuid} location={msg.imageLocations?.[uuid]} onOpen={setOpenMedia} />
             ))}
           </div>
         )}
@@ -182,7 +245,7 @@ export function MessageBubble({ msg, isSelf, senderName, hideSender, timestamp, 
         {attachments.length > 0 && (
           <div className={cn("space-y-1.5", (msg.content || msg.imageUuids?.length > 0) && "mt-2.5")}>
             {attachments.map((att, i) => (
-              <AttachmentView key={i} attachment={att} />
+              <AttachmentView key={i} attachment={att} onOpen={setOpenMedia} />
             ))}
           </div>
         )}
@@ -222,6 +285,8 @@ export function MessageBubble({ msg, isSelf, senderName, hideSender, timestamp, 
       {timestamp && (
         <span className="text-[9px] text-muted-foreground/75 mt-1 px-2 select-none font-medium">{timestamp}</span>
       )}
+
+      <MessageMediaDialog media={openMedia} onClose={() => setOpenMedia(null)} senderName={senderName} sentAt={msg.sentAt} />
     </div>
   );
 }

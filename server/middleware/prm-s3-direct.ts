@@ -20,7 +20,7 @@ import { allBuckets } from "../prm-s3-buckets";
  * rewrite adds no PRM-S3 traffic and no DB reads per response.
  */
 
-const PROXY_PATH_RE = /\/api\/prm-s3\/(images|profiles|posts|stories|media|faces|references)\/([A-Za-z0-9_.-]+)/g;
+const PROXY_PATH_RE = /\/api\/prm-s3\/(images|profiles|posts|stories|media|files|faces|references)\/([A-Za-z0-9_.-]+)/g;
 
 // JSON endpoints whose payloads must keep raw storage paths or are heavy bulk/ingest/export routes.
 const EXCLUDED_PREFIXES = [
@@ -84,7 +84,7 @@ export function rewriteProxyPathsToPublicUrls(body: unknown, cfg: PrmS3Config): 
   );
 }
 
-const PROXY_SIZED_RE = /\/api\/prm-s3\/(images|profiles|posts|stories|media|faces|references)\/([A-Za-z0-9_.-]+)(?:[?&]s=[^\s"'\\<>]+)/g;
+const PROXY_SIZED_RE = /\/api\/prm-s3\/(images|profiles|posts|stories|media|files|faces|references)\/([A-Za-z0-9_.-]+)(?:[?&]s=[^\s"'\\<>]+)/g;
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
@@ -102,7 +102,7 @@ function getInbound(cfg: PrmS3Config): { re: RegExp; needle: string } {
     const escaped = `${escapeRegex(needle)}(?:${names.map(escapeRegex).join("|")})`;
     // The query stops at whitespace, quotes or a backslash (URLs inside JSON-encoded strings).
     // Swallows SigV4 parameters and any ?s= / &s= size parameters.
-    const re = new RegExp(`${escaped}/(images|profiles|posts|stories|media|faces|references)/([A-Za-z0-9_.-]+)(?:\\?[^\\s"'\\\\<>]*)?`, "g");
+    const re = new RegExp(`${escaped}/(images|profiles|posts|stories|media|files|faces|references)/([A-Za-z0-9_.-]+)(?:\\?[^\\s"'\\\\<>]*)?`, "g");
     inbound = { re, needle };
     inboundKey = key;
   }

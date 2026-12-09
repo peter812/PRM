@@ -45,7 +45,7 @@ type AutoRecognitionSettings = {
   profile: { face: boolean };
   post: { face: boolean; ocr: boolean; transcribe: boolean };
   story: { face: boolean; ocr: boolean; transcribe: boolean };
-  message: { face: boolean };
+  message: { face: boolean; ocr: boolean; transcribe: boolean };
 };
 
 /** Photos around the current one whose images are warmed in the browser cache (previous, next two). */

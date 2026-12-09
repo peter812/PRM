@@ -99,7 +99,6 @@ export async function applyRemoteUnmerge(
         account: manifest.fromSnapshot,
         headHash: manifest.fromHeadHash,
         images: [],
-        analysis: [],
         followersCount: manifest.edges.followers.length,
         followingCount: manifest.edges.following.length,
       },

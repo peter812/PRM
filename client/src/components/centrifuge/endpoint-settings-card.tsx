@@ -37,7 +37,7 @@ export interface CentrifugeEndpointView {
 }
 
 type TestResult =
-  | { ok: true; nickname: string; shareMode: string; pullMode: string; summariesEnabled: boolean }
+  | { ok: true; nickname: string; shareMode: string; pullMode: string }
   | { ok: false; code: string; status?: number; message: string };
 
 interface EndpointBody {
@@ -365,8 +365,7 @@ export function EndpointSettingsCard() {
                 <span>
                   Connected as <span className="font-medium">{testResult.nickname}</span>. Share mode{" "}
                   <span className="font-medium">{testResult.shareMode}</span>, pull mode{" "}
-                  <span className="font-medium">{testResult.pullMode}</span>, summaries{" "}
-                  {testResult.summariesEnabled ? "on" : "off"}.
+                  <span className="font-medium">{testResult.pullMode}</span>.
                 </span>
               </>
             ) : (

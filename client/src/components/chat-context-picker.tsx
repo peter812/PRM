@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { useDebounce } from "@/hooks/use-debounce";
 
-const SEARCH_PARAMS = "includeGroups=false&includeInteractions=false&includeNotes=false&includeDailyNotes=false&includeChats=false";
+const SEARCH_PARAMS = "includeGroups=false&includeInteractions=false&includeNotes=false&includeInstagramNotes=false&includeDailyNotes=false&includeChats=false";
 
 /** "+" button that searches people and social accounts to pin to a chat. Stays open for multi-select. */
 export function ChatContextPicker({ selected, onAdd, disabled }: {

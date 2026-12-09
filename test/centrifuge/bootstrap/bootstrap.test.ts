@@ -135,7 +135,6 @@ describe("bootstrap", () => {
     const results = await runBootstrap({ log: () => {} });
 
     expect(results.map((r) => r.step)).toEqual([1, 2, 3, 4, 5]);
-    expect(results[3].notes[0]).toMatch(/^skipped: analysis hooks not built/);
     const status = await getStatus();
     expect(status.bootstrap?.finishedAt).toBeTruthy();
 

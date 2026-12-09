@@ -1073,7 +1073,14 @@ async function putObjectWithRef(
   const { key } = newUploadName(kind, originalFilename, mimeType, category, buffer);
   const { client, cfg } = await getPrmS3Client();
   const bucket = await bucketForWrite(client, cfg, key);
-  const cmd = new PutObjectCommand({ Bucket: bucket, Key: key, Body: buffer, ContentType: mimeType });
+  const cmd = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: buffer,
+    ContentType: mimeType,
+    // Plain files are downloaded under their original name, never shown inline
+    ...(kind === "file" ? { ContentDisposition: attachmentDisposition(originalFilename) } : {}),
+  });
 
   let responseHeaders: Record<string, string | string[] | undefined> | undefined;
   cmd.middlewareStack.add(
@@ -1127,6 +1134,17 @@ export function uploadMediaToPrmS3(buffer: Buffer, originalFilename: string, mim
 
 export const uploadImage = uploadImageToPrmS3;
 export const uploadMedia = uploadMediaToPrmS3;
+
+/** Any other attachment (PDF, contact card…), stored under files/ and served as a download */
+export function uploadFile(buffer: Buffer, originalFilename: string, mimeType: string): Promise<string> {
+  return putObject("file", buffer, originalFilename, mimeType);
+}
+
+/** Content-Disposition that downloads under `fileName` (ASCII fallback plus RFC 5987 UTF-8 name) */
+export function attachmentDisposition(fileName: string): string {
+  const ascii = fileName.replace(/[^\x20-\x7e]|["\\]/g, "_") || "download";
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+}
 
 export function uploadStoryImage(buffer: Buffer, filename: string, mime: string): Promise<string> {
   return putObject("image", buffer, filename, mime, "story");
@@ -1198,16 +1216,16 @@ export async function syncFaceCropStorage(): Promise<void> {
 }
 
 export function normalizePrmS3Key(keyOrUrl: string): string {
-  const proxy = keyOrUrl.match(/^\/api\/prm-s3\/(images|profiles|posts|stories|media|faces|references)\/([^/?#]+)/);
+  const proxy = keyOrUrl.match(/^\/api\/prm-s3\/(images|profiles|posts|stories|media|files|faces|references)\/([^/?#]+)/);
   if (proxy) return `${proxy[1]}/${proxy[2]}`;
   // Absolute (possibly presigned) urls and bare keys under any prefix we write.
   // Anchored on the object name so a bucket also called "images" isn't taken
   // for the prefix (http://host/images/faces/x.jpg -> faces/x.jpg).
-  const match = keyOrUrl.match(/(?:^|\/)(images|profiles|posts|stories|media|faces|references)\/([^/?#]+)(?=[?#]|$)/);
+  const match = keyOrUrl.match(/(?:^|\/)(images|profiles|posts|stories|media|files|faces|references)\/([^/?#]+)(?=[?#]|$)/);
   return match ? `${match[1]}/${match[2]}` : keyOrUrl;
 }
 
-const KEY_FOLDER_RE = /^(images|profiles|posts|stories|media|faces|references)$/;
+const KEY_FOLDER_RE = /^(images|profiles|posts|stories|media|files|faces|references)$/;
 
 /** `folder/name` when name (URL-decoded if asked) is one safe path segment. */
 function safeStorageKey(folder: string, rawName: string, decode: boolean): string | null {
@@ -1315,10 +1333,11 @@ export async function deleteImageFromPrmS3(imageUrl: string): Promise<void> {
   recentUploadedRefs.delete(key);
 }
 
+/** Deletes a message/story attachment: video and audio under media/, downloads under files/ */
 export async function deleteMediaFromPrmS3(mediaUrl: string): Promise<void> {
   const key = await resolveStorageKey(mediaUrl);
-  if (!key || !key.startsWith("media/")) {
-    throw new Error("Access denied: Can only delete objects in media/ folder");
+  if (!key || !(key.startsWith("media/") || key.startsWith("files/"))) {
+    throw new Error("Access denied: Can only delete objects in media/ or files/ folders");
   }
   const { client, cfg } = await getPrmS3Client();
   await client.send(new DeleteObjectCommand({

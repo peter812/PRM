@@ -10,11 +10,8 @@ import {
   Users,
   Network,
   Shield,
-  Brain,
   Instagram,
-  FileDown,
-  CalendarDays,
-  Trophy,
+  History,
 } from "lucide-react";
 import { Redirect, useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
@@ -28,39 +25,19 @@ const FEATURES = [
     description: "Rich profiles with notes, interaction history, tags, and group membership",
   },
   {
-    icon: Network,
-    title: "Relationship Graphs",
-    description: "WebGL-powered interactive graphs with blob mode, orphan filtering, and anonymization",
-  },
-  {
     icon: Instagram,
     title: "Social Account Tracking",
     description: "Versioned profile history and follower/following change logs for every linked account",
   },
   {
-    icon: Brain,
-    title: "AI Intelligence",
-    description: "AI chat with live tool-call reasoning, image recognition, and smart description generation",
+    icon: Network,
+    title: "Visualization",
+    description: "Interactive relationship graphs to explore how your network connects",
   },
   {
-    icon: CalendarDays,
-    title: "Daily Notes & Flow",
-    description: "Chronological per-person timeline mixing notes, interactions, and communications",
-  },
-  {
-    icon: Trophy,
-    title: "ELO Ranking & Matching",
-    description: "Head-to-head ranking and social account matching with similarity scoring",
-  },
-  {
-    icon: FileDown,
-    title: "XML Import & Export",
-    description: "Full data backup and migration preserving UUIDs, with background task processing",
-  },
-  {
-    icon: Shield,
-    title: "API & SSO Access",
-    description: "External REST API with key-based auth and optional single sign-on",
+    icon: History,
+    title: "Historical Collection",
+    description: "A growing archive of posts, profiles, and changes preserved over time",
   },
 ];
 
@@ -213,7 +190,7 @@ export default function AuthPage() {
         <div className="max-w-md w-full">
           <h2 className="text-3xl font-bold mb-2">Everything you need to manage your network</h2>
           <p className="text-base mb-8 opacity-80">
-            From social tracking to AI-powered insights — all in one place.
+            People, social tracking, and history — all in one place.
           </p>
           <div className="grid gap-5">
             {FEATURES.map(({ icon: Icon, title, description }) => (

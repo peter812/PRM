@@ -9,7 +9,6 @@ export const STATE_KEYS = {
   nickname: "nickname",
   shareMode: "share_mode",
   pullMode: "pull_mode",
-  summariesEnabled: "summaries_enabled",
   serverPublicKey: "server_public_key",
   lastPushError: "last_push_error",
   lastPullError: "last_pull_error",

@@ -67,6 +67,8 @@ export default function PeopleList() {
   const [starredStates, setStarredStates] = useState<Record<string, number>>({});
   const [sortBy, setSortBy] = useState<SortOption>("relationship");
   const [starredOnly, setStarredOnly] = useState(false);
+  const [hasPhoneOnly, setHasPhoneOnly] = useState(false);
+  const activeFilterCount = (starredOnly ? 1 : 0) + (hasPhoneOnly ? 1 : 0);
   const [tableSortColumn, setTableSortColumn] = useState<string | null>(null);
   const [tableSortDirection, setTableSortDirection] = useState<"asc" | "desc">("asc");
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
@@ -86,9 +88,9 @@ export default function PeopleList() {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery<PersonWithRelationship[]>({
-    queryKey: ["/api/people/paginated", { sortBy, includeTps, starredOnly }],
+    queryKey: ["/api/people/paginated", { sortBy, includeTps, starredOnly, hasPhoneOnly }],
     queryFn: async ({ pageParam = 0 }) => {
-      const response = await fetch(`/api/people/paginated?offset=${pageParam}&limit=30&sortBy=${sortBy}${includeTps ? "&includeTps=1" : ""}${starredOnly ? "&starred=true" : ""}`);
+      const response = await fetch(`/api/people/paginated?offset=${pageParam}&limit=30&sortBy=${sortBy}${includeTps ? "&includeTps=1" : ""}${starredOnly ? "&starred=true" : ""}${hasPhoneOnly ? "&hasPhone=true" : ""}`);
       if (!response.ok) throw new Error("Failed to fetch people");
       return response.json();
     },
@@ -236,8 +238,8 @@ export default function PeopleList() {
                 <Button variant="outline" size="sm" data-testid="button-filters">
                   <SlidersHorizontal className="h-4 w-4" />
                   Filters
-                  {starredOnly && (
-                    <Badge variant="secondary" className="px-1.5 py-0 text-xs">1</Badge>
+                  {activeFilterCount > 0 && (
+                    <Badge variant="secondary" className="px-1.5 py-0 text-xs">{activeFilterCount}</Badge>
                   )}
                 </Button>
               </PopoverTrigger>
@@ -270,6 +272,18 @@ export default function PeopleList() {
                     checked={starredOnly}
                     onCheckedChange={setStarredOnly}
                     data-testid="switch-filter-starred"
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="has-phone-only" className="cursor-pointer flex items-center gap-1.5">
+                    <Phone className="h-4 w-4 text-muted-foreground" />
+                    Has phone number
+                  </Label>
+                  <Switch
+                    id="has-phone-only"
+                    checked={hasPhoneOnly}
+                    onCheckedChange={setHasPhoneOnly}
+                    data-testid="switch-filter-has-phone"
                   />
                 </div>
               </PopoverContent>

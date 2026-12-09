@@ -18,6 +18,7 @@ import { PhotoFaces, postSlidesKey, type PostSlide } from "@/components/photo-fa
 import { isOcrData } from "@/components/ocr-run-dialog";
 import { VideoTranscript } from "@/components/video-transcript";
 import { SeenBy } from "@/components/stories-tab";
+import { useSlideTransition } from "@/hooks/use-slide-transition";
 import {
   Dialog,
   DialogContent,
@@ -149,17 +150,15 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
       : `${comments.length}`
     : `${post.commentCount ?? 0}`;
 
-  const nextImage = () => {
-    if (safeImageIndex < images.length - 1) {
-      setCurrentImageIndex(safeImageIndex + 1);
-    }
+  const { boxRef: mediaBox, slideRef: slideWrap, slideOut, leavingSlide } = useSlideTransition();
+  const goTo = (to: number) => {
+    if (to === safeImageIndex || to < 0 || to >= images.length) return;
+    slideOut(to > safeImageIndex ? 1 : -1, currentCover);
+    setCurrentImageIndex(to);
+    setShowFaces(false);
   };
-
-  const prevImage = () => {
-    if (safeImageIndex > 0) {
-      setCurrentImageIndex(safeImageIndex - 1);
-    }
-  };
+  const nextImage = () => goTo(safeImageIndex + 1);
+  const prevImage = () => goTo(safeImageIndex - 1);
 
   // Mobile: swipe the media left/right to change image.
   const touchStartX = useRef<number | null>(null);
@@ -227,12 +226,15 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
         <div className="flex flex-col md:flex-row h-full md:h-[85vh] md:min-h-[400px] md:max-h-[85vh] overflow-y-auto md:overflow-hidden">
           {/* Image/Video Section */}
           <div
+            ref={mediaBox}
             className="relative shrink-0 md:shrink md:flex-1 bg-black flex items-center justify-center min-h-[300px] md:min-h-[400px] overflow-hidden"
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
           >
+            {leavingSlide}
             {images.length > 0 ? (
-              <div className="relative max-w-full max-h-[60vh] md:max-h-[80vh] flex items-center justify-center w-fit h-fit">
+              <>
+              <div ref={slideWrap} className="relative max-w-full max-h-[60vh] md:max-h-[80vh] flex items-center justify-center w-fit h-fit">
                 <PhotoFaces
                   slidesKey={postSlidesKey(post.id)}
                   slide={safeImageIndex}
@@ -268,8 +270,9 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
                     />
                   )}
                 </PhotoFaces>
+              </div>
 
-                {/* Navigation Arrows */}
+                {/* Navigation Arrows: on the frame, so they stay put while slides move */}
                 {images.length > 1 && (
                   <>
                     {safeImageIndex > 0 && (
@@ -304,7 +307,7 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
                           className={`w-2 h-2 rounded-full transition-colors ${
                             idx === safeImageIndex ? "bg-white" : "bg-white/40"
                           }`}
-                          onClick={() => setCurrentImageIndex(idx)}
+                          onClick={() => goTo(idx)}
                           data-testid={`button-image-dot-${idx}`}
                           aria-label={`Go to image ${idx + 1}`}
                         />
@@ -312,7 +315,7 @@ export function PostDetailDialog({ open, onOpenChange, post, onEdit, onDelete, i
                     </div>
                   </>
                 )}
-              </div>
+              </>
             ) : (
               <div className="flex items-center justify-center text-muted-foreground p-8">
                 <p className="text-lg">No images</p>

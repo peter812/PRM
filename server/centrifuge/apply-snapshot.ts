@@ -3,7 +3,6 @@ import type { AccountSnapshot } from "@centrifuge/protocol";
 import { socialAccountHistory, socialAccounts, type SocialAccount } from "@shared/schema";
 import { recordAccountProfileChanges } from "../social-account-history";
 import { sanitizeHttpUrl } from "../url-validation";
-import { applyAnalysisCurrent } from "./analysis/apply";
 import type { DbExec } from "./db-exec";
 import { ACCOUNT_FIELDS, slugToTypeId } from "./fields-map";
 import { createLocalAccount, matchAccount } from "./match";
@@ -54,7 +53,7 @@ function snapshotFieldValue(a: SnapshotAccount, cfField: string): unknown {
  */
 export async function applySnapshot(
   tx: DbExec,
-  s: AccountSnapshot,
+  s: Omit<AccountSnapshot, "analysis">,
   opts?: { force?: boolean },
 ): Promise<string> {
   const force = opts?.force ?? false;
@@ -177,8 +176,6 @@ export async function applySnapshot(
       });
     }
   }
-
-  await applyAnalysisCurrent(tx, s.analysis);
 
   return localId;
 }

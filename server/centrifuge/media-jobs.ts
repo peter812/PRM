@@ -35,7 +35,6 @@ import { hasValidMagicBytes } from "../upload-names";
 import { bucketForKey, defaultBucket } from "../prm-s3-buckets";
 import { getImageDimensions, perceptualHash, tierOf } from "../profile-image";
 import { log } from "../vite";
-import { onPulledImageLocal } from "./analysis/apply";
 import { centrifugeEnabled } from "./config";
 import { attachPulledHighlightCover, attachPulledPostMedia } from "./posts-apply";
 import { CentrifugeHttpError, cfRequest, guardedFetch } from "./transport";
@@ -594,7 +593,6 @@ async function persistAndAttachMedia(
     }
   }
 
-  await onPulledImageLocal(photo.id);
   await db
     .update(centrifugeMediaJobs)
     .set({ status: "done", lastError: null })

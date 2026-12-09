@@ -5,7 +5,7 @@ import { db } from "../db";
 import { centrifugeEnabled } from "./config";
 import type { DbExec } from "./db-exec";
 
-export type OutboxKind = "observation" | "analysis" | "edit";
+export type OutboxKind = "observation" | "edit";
 
 export type CommitDraft = Omit<UnsignedCommit, "parentHash" | "authorInstance" | "createdAt"> & {
   /** Local PRM id of the entity. The worker maps it to the Centrifuge id at send time. */

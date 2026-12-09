@@ -1,6 +1,5 @@
 // Social Accounts → Posts: every tracked account's feed posts in one Instagram-style column, newest first.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { format, formatDistanceToNow } from "date-fns";
@@ -15,6 +14,8 @@ import { PostSummarySection } from "@/components/account-summary";
 import { safeJsonParse } from "@/lib/utils";
 import { postPosters } from "@/lib/instagram";
 import { withImageSize } from "@shared/image-size";
+import { useSlideTransition } from "@/hooks/use-slide-transition";
+import { useHoldToExpand } from "@/hooks/use-hold-to-expand";
 import type { SocialAccountPost } from "@shared/schema";
 
 /** GET /api/social-account-posts?withAccount=true row: a post plus its poster. */
@@ -134,51 +135,14 @@ function PostCard({ post }: { post: FeedPost }) {
   const slideMentions = Array.isArray(mentions) ? mentions.find((m) => m?.imageIndex === index)?.accounts ?? [] : [];
 
   const touchX = useRef<number | null>(null);
-  const mediaBox = useRef<HTMLDivElement>(null);
-  const slideWrap = useRef<HTMLDivElement>(null);
+  const { boxRef: mediaBox, slideRef: slideWrap, slideOut, leavingSlide } = useSlideTransition();
   const hold = useHoldToExpand(mediaBox, currentIsVideo ? undefined : withImageSize(current, "max"));
 
-  // Slide change: a copy of the old slide slides out one way while the new one slides in from the other.
-  const [leaving, setLeaving] = useState<{ src: string; isVideo: boolean; rect: Rect; dir: 1 | -1; boxHeight: number } | null>(null);
   const go = (to: number) => {
-    const box = mediaBox.current;
-    const el = slideWrap.current?.querySelector("img, video");
-    if (box && el && current && !leaving) {
-      const b = box.getBoundingClientRect();
-      const r = el.getBoundingClientRect();
-      setLeaving({
-        src: currentCover ?? "",
-        isVideo: !currentCover,
-        rect: { top: r.top - b.top, left: r.left - b.left, width: r.width, height: r.height },
-        dir: to > index ? 1 : -1,
-        boxHeight: b.height,
-      });
-    }
+    if (current) slideOut(to > index ? 1 : -1, currentCover);
     setIndex(to);
     setShowFaces(false);
   };
-  useLayoutEffect(() => {
-    const box = mediaBox.current;
-    if (!leaving || !box) return;
-    const w = box.clientWidth;
-    const opts = { duration: SLIDE_MS, easing: "cubic-bezier(0.25, 0.8, 0.25, 1)" };
-    slideWrap.current?.animate([{ transform: `translateX(${leaving.dir * w}px)` }, { transform: "translateX(0)" }], opts);
-    const out = box.querySelector<HTMLElement>("[data-leaving-slide]")?.animate(
-      [{ transform: "translateX(0)" }, { transform: `translateX(${-leaving.dir * w}px)` }],
-      opts,
-    );
-    // Ease the frame between slides of different shapes.
-    const newHeight = box.getBoundingClientRect().height;
-    if (Math.abs(newHeight - leaving.boxHeight) > 1) {
-      box.animate([{ height: `${leaving.boxHeight}px` }, { height: `${newHeight}px` }], opts);
-    }
-    // Clear on finish, or after the duration in case the animation was cancelled.
-    const done = () => setLeaving(null);
-    if (!out) return done();
-    out.onfinish = done;
-    const fallback = window.setTimeout(done, SLIDE_MS + 150);
-    return () => window.clearTimeout(fallback);
-  }, [leaving]);
 
   // Preload the post's first PRELOAD_SLIDES photos when it loads, and the rest the first time
   // the user goes forward, so slides are ready before they slide in. Videos load when shown.
@@ -236,15 +200,7 @@ function PostCard({ post }: { post: FeedPost }) {
           else if (dx < -50 && index < media.length - 1) go(index + 1);
         }}
       >
-        {leaving && (
-          <div data-leaving-slide className="pointer-events-none absolute" style={leaving.rect} aria-hidden>
-            {leaving.isVideo ? (
-              <div className="h-full w-full bg-black" />
-            ) : (
-              <img src={leaving.src} alt="" draggable={false} className="block h-full w-full object-contain" />
-            )}
-          </div>
-        )}
+        {leavingSlide}
         {current ? (
           <div ref={slideWrap} className="relative flex h-fit w-fit max-w-full items-center justify-center">
             <PhotoFaces
@@ -345,116 +301,7 @@ function PostCard({ post }: { post: FeedPost }) {
   );
 }
 
-const SLIDE_MS = 300;
 const PRELOAD_SLIDES = 5;
-const HOLD_MS = 300;
-const EXPAND_MS = 250;
-
-type Rect = { top: number; left: number; width: number; height: number };
-const rectOf = (el: Element): Rect => {
-  const r = el.getBoundingClientRect();
-  return { top: r.top, left: r.left, width: r.width, height: r.height };
-};
-
-/**
- * Press and hold a photo to see it full screen: after HOLD_MS it grows from its place in the card to
- * fill the window, and shrinks back on release. Holds that start on a button, or that move (a scroll
- * or swipe), don't count. Videos are left alone so their controls keep working.
- */
-function useHoldToExpand(box: React.RefObject<HTMLDivElement>, src: string | undefined) {
-  const [shown, setShown] = useState<{ from: Rect; open: boolean } | null>(null);
-  const timer = useRef<number>();
-  const openTimer = useRef<number>();
-  const closeTimer = useRef<number>();
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const held = useRef(false);
-
-  const cancel = () => {
-    window.clearTimeout(timer.current);
-    window.clearTimeout(openTimer.current);
-    window.clearTimeout(closeTimer.current);
-    start.current = null;
-  };
-  const release = () => {
-    cancel();
-    if (!held.current) return;
-    held.current = false;
-    // Shrink back to wherever the photo is now (the page may have scrolled), then unmount.
-    const img = box.current?.querySelector("img");
-    setShown((s) => s && { from: img ? rectOf(img) : s.from, open: false });
-    closeTimer.current = window.setTimeout(() => setShown(null), EXPAND_MS);
-  };
-
-  // Release can happen anywhere once the overlay covers the card.
-  useEffect(() => {
-    if (!shown?.open) return;
-    window.addEventListener("pointerup", release);
-    window.addEventListener("pointercancel", release);
-    return () => {
-      window.removeEventListener("pointerup", release);
-      window.removeEventListener("pointercancel", release);
-    };
-  }, [shown?.open]);
-  useEffect(() => () => {
-    window.clearTimeout(timer.current);
-    window.clearTimeout(openTimer.current);
-    window.clearTimeout(closeTimer.current);
-  }, []);
-
-  const handlers = {
-    onPointerDown: (e: React.PointerEvent) => {
-      if (!src || e.button !== 0 || (e.target as Element).closest("button, a, [data-testid=panel-faces]")) return;
-      start.current = { x: e.clientX, y: e.clientY };
-      timer.current = window.setTimeout(() => {
-        const img = box.current?.querySelector("img");
-        if (!img) return;
-        held.current = true;
-        setShown({ from: rectOf(img), open: false });
-        // Once the overlay has painted at the photo's rect, transition it to the full window.
-        openTimer.current = window.setTimeout(() => setShown((s) => s && { ...s, open: true }), 20);
-      }, HOLD_MS);
-    },
-    onPointerMove: (e: React.PointerEvent) => {
-      if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel();
-    },
-    onPointerUp: release,
-    onPointerLeave: () => !held.current && cancel(),
-    onPointerCancel: release,
-    // Swallow the click (face boxes) and the long-press menu that end a hold.
-    onClickCapture: (e: React.MouseEvent) => {
-      if (shown) e.stopPropagation();
-    },
-    onContextMenu: (e: React.MouseEvent) => {
-      if (src) e.preventDefault();
-    },
-  };
-
-  const overlay =
-    shown && src
-      ? createPortal(
-          <div className="fixed inset-0 z-[100] select-none" data-testid="fullscreen-image">
-            <div
-              className="absolute inset-0 bg-black transition-opacity ease-out"
-              style={{ opacity: shown.open ? 0.95 : 0, transitionDuration: `${EXPAND_MS}ms` }}
-            />
-            <img
-              src={src}
-              alt=""
-              draggable={false}
-              className="absolute object-contain transition-all ease-out"
-              style={{
-                transitionDuration: `${EXPAND_MS}ms`,
-                ...(shown.open ? { top: 0, left: 0, width: "100vw", height: "100dvh" } : shown.from),
-              }}
-            />
-          </div>,
-          document.body,
-        )
-      : null;
-
-  return { handlers, overlay };
-}
-
 function SlideArrow({ side, onClick }: { side: "left" | "right"; onClick: () => void }) {
   const Icon = side === "left" ? ChevronLeft : ChevronRight;
   return (

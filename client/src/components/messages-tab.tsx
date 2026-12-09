@@ -140,6 +140,7 @@ function EmbeddedMessagesView({
               perspectiveSocialAccountId={perspective ? socialAccountId : undefined}
               perspectivePersonId={perspective ? personId : undefined}
               perspectiveAccountIds={perspective ? perspectiveAccountIds : undefined}
+              subjectPersonId={personId}
               onBack={isMobile ? () => setSelectedId(null) : undefined}
               onDeleted={() => setSelectedId(null)}
               highlightLink={selectedId === linked.conversationId ? linked.highlightLink : undefined}

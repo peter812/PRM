@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
@@ -33,6 +34,64 @@ interface ImportBackupDialogProps {
   source: ImportBackupSource;
   /** When the caller renders the filter switches itself, pass them here and the dialog won't show its own. */
   filters?: ImportFilters;
+  /** Same for the SMS date range */
+  dateRange?: ImportDateRange;
+}
+
+/** Optional SMS date range — off by default; an empty bound is open-ended */
+export interface ImportDateRange {
+  enabled: boolean;
+  /** yyyy-mm-dd from the date input, or "" */
+  from: string;
+  to: string;
+}
+
+export const NO_DATE_RANGE: ImportDateRange = { enabled: false, from: "", to: "" };
+
+export const isDateRangeInvalid = (r: ImportDateRange) => r.enabled && !!r.from && !!r.to && r.from > r.to;
+
+/** ISO bounds for the import API: start of the From day through the end of the To day, local time */
+export function dateRangeBounds(r: ImportDateRange): { dateFrom?: string; dateTo?: string } {
+  if (!r.enabled) return {};
+  return {
+    ...(r.from && { dateFrom: new Date(`${r.from}T00:00:00`).toISOString() }),
+    ...(r.to && { dateTo: new Date(`${r.to}T23:59:59.999`).toISOString() }),
+  };
+}
+
+/** The "Limit to date range" switch and its From/To inputs, shared by the dialog and the settings page */
+export function ImportDateRangeFields({ value, onChange }: { value: ImportDateRange; onChange: (next: ImportDateRange) => void }) {
+  const invalid = isDateRangeInvalid(value);
+  return (
+    <div className="rounded-md border p-3 grid gap-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <Label htmlFor="backup-limit-dates" className="font-medium">
+            Limit to date range
+          </Label>
+          <p className="text-xs text-muted-foreground">Skip messages outside these dates</p>
+        </div>
+        <Switch id="backup-limit-dates" checked={value.enabled} onCheckedChange={(enabled) => onChange({ ...value, enabled })} />
+      </div>
+      {value.enabled && (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-1">
+              <Label htmlFor="backup-date-from" className="text-xs">From</Label>
+              <Input id="backup-date-from" type="date" value={value.from} max={value.to || undefined} onChange={(e) => onChange({ ...value, from: e.target.value })} />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="backup-date-to" className="text-xs">To</Label>
+              <Input id="backup-date-to" type="date" value={value.to} min={value.from || undefined} onChange={(e) => onChange({ ...value, to: e.target.value })} />
+            </div>
+          </div>
+          <p className={invalid ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {invalid ? "From must be on or before To." : "Leave either date empty for no limit on that end."}
+          </p>
+        </>
+      )}
+    </div>
+  );
 }
 
 /** The two "skip" switches, shared by the dialog and the settings page */
@@ -74,7 +133,7 @@ export function ImportFilterSwitches({ value, onChange }: { value: ImportFilters
   );
 }
 
-export function ImportBackupDialog({ open, onOpenChange, source, filters: externalFilters }: ImportBackupDialogProps) {
+export function ImportBackupDialog({ open, onOpenChange, source, filters: externalFilters, dateRange: externalDateRange }: ImportBackupDialogProps) {
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const isInstagram = source.kind === "instagram";
@@ -83,6 +142,9 @@ export function ImportBackupDialog({ open, onOpenChange, source, filters: extern
   const [ownFilters, setOwnFilters] = useState<ImportFilters>({ skipAutomated: true, skipNoise: true });
   const { skipAutomated, skipNoise } = externalFilters ?? ownFilters;
   const [importMedia, setImportMedia] = useState(true);
+  const [ownDateRange, setOwnDateRange] = useState<ImportDateRange>(NO_DATE_RANGE);
+  const dateRange = externalDateRange ?? ownDateRange;
+  const dateRangeInvalid = !isInstagram && isDateRangeInvalid(dateRange);
 
   // Warn if the uploaded zip's username doesn't match this account
   const zipMatch = file && isInstagram ? /^instagram-(.+)-\d{4}-\d{2}-\d{2}-[^-]+\.zip$/i.exec(file.name) : null;
@@ -96,13 +158,14 @@ export function ImportBackupDialog({ open, onOpenChange, source, filters: extern
       const formData = new FormData();
       formData.append("skipNoise", String(skipNoise));
       formData.append("skipAutomated", String(skipAutomated));
+      formData.append("importMedia", String(importMedia));
       if (source.kind === "instagram") {
         formData.append("zip", file);
         formData.append("rootSocialAccountId", source.rootSocialAccountId);
-        formData.append("importMedia", String(importMedia));
       } else {
         formData.append("xml", file);
         formData.append("rootPersonId", source.rootPersonId);
+        for (const [key, value] of Object.entries(dateRangeBounds(dateRange))) formData.append(key, value);
       }
 
       const res = await fetch(isInstagram ? "/api/tasks/import-instagram-backup" : "/api/tasks/import-sms", {
@@ -210,17 +273,19 @@ export function ImportBackupDialog({ open, onOpenChange, source, filters: extern
           {/* Options */}
           {!externalFilters && <ImportFilterSwitches value={ownFilters} onChange={setOwnFilters} />}
 
-          {isInstagram && (
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <div>
-                <Label htmlFor="backup-import-media" className="font-medium">
-                  Import media
-                </Label>
-                <p className="text-xs text-muted-foreground">Photos, videos, and voice messages</p>
-              </div>
-              <Switch id="backup-import-media" checked={importMedia} onCheckedChange={setImportMedia} />
+          <div className="flex items-center justify-between rounded-md border p-3">
+            <div>
+              <Label htmlFor="backup-import-media" className="font-medium">
+                Import media
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                {isInstagram ? "Photos, videos, and voice messages" : "Photos, videos, audio, and files (PDFs, contacts…)"}
+              </p>
             </div>
-          )}
+            <Switch id="backup-import-media" checked={importMedia} onCheckedChange={setImportMedia} />
+          </div>
+
+          {!isInstagram && !externalDateRange && <ImportDateRangeFields value={ownDateRange} onChange={setOwnDateRange} />}
         </div>
 
         <DialogFooter>
@@ -230,7 +295,7 @@ export function ImportBackupDialog({ open, onOpenChange, source, filters: extern
           <Button
             type="button"
             onClick={() => importMutation.mutate()}
-            disabled={!file || importMutation.isPending}
+            disabled={!file || dateRangeInvalid || importMutation.isPending}
           >
             {importMutation.isPending ? "Uploading..." : "Start Import"}
           </Button>

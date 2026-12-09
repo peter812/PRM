@@ -96,7 +96,6 @@ describe("Centrifuge client & proxy routes", () => {
       { method: "get", path: `/api/centrifuge/accounts/${uuid(1)}/merges` },
       { method: "get", path: `/api/centrifuge/merges/${sha(1)}` },
       { method: "post", path: `/api/centrifuge/accounts/${uuid(1)}/track` },
-      { method: "get", path: `/api/centrifuge/analysis/${uuid(1)}/history` },
       { method: "post", path: "/api/centrifuge/media/urls", body: { sha256s: [sha(1)] } },
       { method: "get", path: "/api/centrifuge/deleted" },
       { method: "post", path: `/api/centrifuge/deleted/${uuid(1)}/restore` },

@@ -17,12 +17,6 @@ import { bootstrapJobStatus } from "./bootstrap-job";
 import { BOOTSTRAP_KEYS } from "./bootstrap-steps/types";
 import { STATE_KEYS, getNumberState, getState } from "./state";
 
-export const ANALYSIS_STATE_KEYS = {
-  skippedExisting: "analysis_skipped_existing",
-  openClaims: "analysis_open_claims",
-  pushed: "analysis_pushed",
-} as const;
-
 export type { CentrifugeStatus };
 
 async function getContentRefsStatus(): Promise<CentrifugeContentRefsStatus> {
@@ -89,15 +83,11 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     nickname,
     shareMode,
     pullMode,
-    summariesEnabledRaw,
     lastPulledSeq,
     lastPushError,
     lastPullError,
     failingSince,
     hideBannedRaw,
-    skippedExisting,
-    openClaims,
-    pushed,
     outboxRows,
     mediaJobRows,
     subscribedRes,
@@ -111,15 +101,11 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     getState(STATE_KEYS.nickname),
     getState(STATE_KEYS.shareMode),
     getState(STATE_KEYS.pullMode),
-    getState(STATE_KEYS.summariesEnabled),
     getNumberState(STATE_KEYS.lastPulledSeq, 0),
     getState(STATE_KEYS.lastPushError),
     getState(STATE_KEYS.lastPullError),
     getState(STATE_KEYS.failingSince),
     getState(STATE_KEYS.hideBannedResults),
-    getNumberState(ANALYSIS_STATE_KEYS.skippedExisting, 0),
-    getNumberState(ANALYSIS_STATE_KEYS.openClaims, 0),
-    getNumberState(ANALYSIS_STATE_KEYS.pushed, 0),
     db
       .select({
         status: centrifugeOutbox.status,
@@ -208,7 +194,6 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     nickname: nickname ?? undefined,
     shareMode: shareMode ?? undefined,
     pullMode: pullMode ?? undefined,
-    summariesEnabled: summariesEnabledRaw !== null ? summariesEnabledRaw === "true" : undefined,
     url: cfg.url,
     instanceUuid: cfg.instanceUuid,
     lastPulledSeq,
@@ -220,11 +205,6 @@ export async function getStatus(): Promise<CentrifugeStatus> {
     subscribedCount: subscribedRes[0]?.count ?? 0,
     sharedCount: sharedRes[0]?.count ?? 0,
     mediaJobs,
-    analysis: {
-      skippedExisting,
-      openClaims,
-      pushed,
-    },
     parked,
     deletedCount: deletedRes[0]?.count ?? 0,
     hideBannedResults: hideBannedRaw === "true",

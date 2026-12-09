@@ -5,11 +5,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 
 /** Newest first. */
 const CHANGES = [
-  "The Update button on a social account's Follow tab now asks PRM-stories to refresh follows instead of the Chrome extension",
-  "Setup PRM-stories stays in the menu while its scans run, until you complete setup",
-  "The Background Tasks panel now opens only when you click its icon",
-  "Paginated the Events page (50 per page, with a total count)",
-  "Added the ability for PRM to pull past commits from Centrifuge",
+  "Made QOL changes for the messages tab",
+  "Updated SMS import workflow for improved image recog pipeline and faster imports",
+  "Social Accounts → Issues has a filter dropdown at the top: All, or Not found to show only profiles that returned a 404",
+  "Adding people to a sub group can now find people outside the group, marked External; adding one puts them in the group and the sub group",
+  "Instagram notes now show up in search: their own row on the full search page, and a group in the search dropdown when any match",
 ];
 
 /** Header button that opens the "Recent changes" list. */

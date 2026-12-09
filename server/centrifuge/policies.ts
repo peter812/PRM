@@ -96,7 +96,7 @@ export function sendPolicyAllowsStubs(policy: SendPolicy): boolean {
   return policy !== "none";
 }
 
-/** Centrifuge account a pulled commit is about, or null (merge, unmerge, analysis with no account). */
+/** Centrifuge account a pulled commit is about, or null (merge, unmerge). */
 export function commitAccountId(c: StoredCommit): string | null {
   return (
     c.accountId ?? (c.entityType === "social_account" || c.entityType === "follow_batch" ? c.entityId : null)
@@ -129,7 +129,7 @@ function setsIsPrivate(c: StoredCommit): boolean | null | undefined {
  * - public: the local account is public, or the commit makes it public. A new account must arrive public.
  * - existing: the account already exists locally (matched by Centrifuge id, pk or username). No new accounts.
  * - all: everything.
- * Commits with no account (merge, unmerge, account-less analysis) are always accepted.
+ * Commits with no account (merge, unmerge) are always accepted.
  * DECISION: a follow batch of an accepted account still brings its new neighbours in as stubs; dropping them
  * would leave the follow lists wrong.
  */

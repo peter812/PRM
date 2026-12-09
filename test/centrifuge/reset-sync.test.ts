@@ -3,7 +3,6 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   accountMerges,
-  centrifugeAnalysisHistory,
   centrifugeBlocklist,
   centrifugeMediaJobs,
   centrifugeOutbox,
@@ -67,15 +66,6 @@ async function seed() {
     origin: "remote",
   });
   await db.insert(centrifugeBlocklist).values({ centrifugeId: randomUUID(), reason: "deleted", username: "gone" });
-  await db.insert(centrifugeAnalysisHistory).values({
-    target: "photo:1",
-    kind: "ocr",
-    commitHash: "a-hash",
-    basedOn: "x",
-    model: "m",
-    result: {},
-    acceptedAt: new Date(),
-  });
 
   await setState(STATE_KEYS.lastPulledSeq, "42");
   await setState(STATE_KEYS.serverPublicKey, "ed25519:old");
@@ -158,7 +148,6 @@ describe("resetCentrifugeSyncState", () => {
     const [merge] = await db.select().from(accountMerges);
     expect(merge).toMatchObject({ mergeCommitHash: null, origin: "remote" });
     expect(await db.select().from(centrifugeBlocklist)).toHaveLength(1);
-    expect(await db.select().from(centrifugeAnalysisHistory)).toHaveLength(1);
 
     expect(await getState(STATE_KEYS.lastPulledSeq)).toBeNull();
     expect(await getState(STATE_KEYS.serverPublicKey)).toBeNull();
@@ -181,6 +170,5 @@ describe("resetCentrifugeSyncState", () => {
 
     expect(res.lines.find((l) => l.label.startsWith("social_account_history (rows pulled"))!.rows).toBe(2);
     expect(await historyIds()).toEqual(["local-1", "local-2"]);
-    expect(await db.select().from(centrifugeAnalysisHistory)).toHaveLength(0);
   });
 });

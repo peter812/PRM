@@ -77,7 +77,6 @@ export interface CentrifugeStatus {
   nickname?: string;
   shareMode?: string;
   pullMode?: string;
-  summariesEnabled?: boolean;
   url?: string;
   instanceUuid?: string;
   lastPulledSeq?: number;
@@ -89,7 +88,6 @@ export interface CentrifugeStatus {
   subscribedCount?: number; // count(*) where centrifuge_subscribed
   sharedCount?: number; // count(*) where centrifuge_id is not null
   mediaJobs?: { pending: number; failed: number };
-  analysis?: { skippedExisting: number; openClaims: number; pushed: number };
   parked?: Array<{ typeName: string; count: number }>;
   deletedCount?: number;
   hideBannedResults?: boolean;

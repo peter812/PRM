@@ -26,6 +26,8 @@ import { registerRoutes as registerBackups } from "./routes/backups";
 import { registerRoutes as registerDescribeMe } from "./routes/describe-me";
 import { registerRoutes as registerDemosMap } from "./routes/demos-map";
 import { registerRoutes as registerDemosWordCloud } from "./routes/demos-word-cloud";
+import { registerRoutes as registerDemosImagelessPosts } from "./routes/demos-imageless-posts";
+import { registerRoutes as registerDemosProfileImagesZip } from "./routes/demos-profile-images-zip";
 import { registerRoutes as registerStats } from "./routes/stats";
 import { registerRoutes as registerRosterImport } from "./routes/roster-import";
 import { registerRoutes as registerReferences } from "./routes/references";
@@ -73,6 +75,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerDescribeMe(app);
   registerDemosMap(app);
   registerDemosWordCloud(app);
+  registerDemosImagelessPosts(app);
+  registerDemosProfileImagesZip(app);
   registerStats(app);
   registerRosterImport(app);
   registerReferences(app);

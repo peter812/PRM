@@ -1,7 +1,7 @@
 import { formatPersonName, personInitials } from "@shared/person-name";
 import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { useParams, useLocation, useSearch } from "wouter";
-import { ArrowLeft, Loader2, Edit2, Trash2, Plus, Download, ExternalLink, FileText, CheckCircle2, ImageIcon, Info, GitCompare, ChevronDown, MessageSquare, RefreshCw, Users, MapPin, Calendar, Layers, AtSign, Lock, Globe, ScanFace, Star, Ban } from "lucide-react";
+import { ArrowLeft, Loader2, Edit2, Trash2, Plus, Download, ExternalLink, FileText, CheckCircle2, ImageIcon, Info, GitCompare, ChevronDown, MessageSquare, RefreshCw, Users, MapPin, Calendar, Layers, AtSign, Lock, Globe, ScanFace, Star, Ban, Search } from "lucide-react";
 import { GraphTriangleIcon } from "@/components/icons/graph-triangle-icon";
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from "react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { BANNED_ACTION_LABELS, type BannedAction } from "@shared/banned-actions"
 import { TRACKING_KIND_LABEL, type TrackingKind } from "@shared/interest-level";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
+import { useDebounce } from "@/hooks/use-debounce";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { queryKeys } from "@/lib/query-keys";
 import { getInitials, safeJsonParse } from "@/lib/utils";
@@ -59,6 +60,7 @@ import { SocialAccountHistoryTab } from "@/components/social-account-history-tab
 import { InsightsTab } from "@/components/insights-tab";
 import { AccountOsintCard } from "@/components/osint-results";
 import { AccountSummaryCard, SocialAccountSummaryTab } from "@/components/account-summary";
+import { KadenceCard } from "@/components/kadence-card";
 import { ConnectionsTab } from "@/components/connections-tab";
 import { SocialAccountRow } from "@/components/social-account-row";
 import { AccountTracking } from "@/components/account-tracking";
@@ -212,15 +214,20 @@ export default function SocialAccountProfile() {
 
   type PaginatedAccounts = { items: SocialAccountWithCurrentProfile[]; total: number; page: number; limit: number };
 
+  // Filters both follow lists server-side by username / display name.
+  const [followSearch, setFollowSearch] = useState("");
+  const followSearchTerm = useDebounce(followSearch.trim(), 300);
+  const followSearchParam = followSearchTerm ? `&search=${encodeURIComponent(followSearchTerm)}` : "";
+
   const {
     data: followersData,
     fetchNextPage: fetchNextFollowersPage,
     hasNextPage: hasMoreFollowers,
     isFetchingNextPage: isFetchingMoreFollowers,
   } = useInfiniteQuery<PaginatedAccounts>({
-    queryKey: ["/api/social-accounts", uuid, "followers"],
+    queryKey: ["/api/social-accounts", uuid, "followers", followSearchTerm],
     queryFn: async ({ pageParam }) => {
-      const res = await fetch(`/api/social-accounts/${uuid}/followers?page=${pageParam}&limit=20`);
+      const res = await fetch(`/api/social-accounts/${uuid}/followers?page=${pageParam}&limit=20${followSearchParam}`);
       if (!res.ok) throw new Error("Failed to fetch followers");
       return res.json();
     },
@@ -238,9 +245,9 @@ export default function SocialAccountProfile() {
     hasNextPage: hasMoreFollowing,
     isFetchingNextPage: isFetchingMoreFollowing,
   } = useInfiniteQuery<PaginatedAccounts>({
-    queryKey: ["/api/social-accounts", uuid, "following"],
+    queryKey: ["/api/social-accounts", uuid, "following", followSearchTerm],
     queryFn: async ({ pageParam }) => {
-      const res = await fetch(`/api/social-accounts/${uuid}/following?page=${pageParam}&limit=20`);
+      const res = await fetch(`/api/social-accounts/${uuid}/following?page=${pageParam}&limit=20${followSearchParam}`);
       if (!res.ok) throw new Error("Failed to fetch following");
       return res.json();
     },
@@ -1278,6 +1285,8 @@ export default function SocialAccountProfile() {
                   />
                 </div>
 
+                <KadenceCard socialAccountId={account.id} />
+
                 {/* Summaries: Activity & Import Info */}
                 <Card className="p-4 space-y-3 shadow-none">
                   <h3 className="font-semibold text-sm flex items-center justify-between">
@@ -1532,6 +1541,16 @@ export default function SocialAccountProfile() {
           {/* Follow Tab */}
           <TabsContent value="follow" className="mt-0 flex-1 min-h-0 overflow-y-auto">
             <div className="px-3 py-4 md:px-6 md:py-6 space-y-6">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={followSearch}
+                onChange={(e) => setFollowSearch(e.target.value)}
+                placeholder="Search followers and following by username or display name"
+                className="pl-9"
+                data-testid="input-search-follows"
+              />
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Followers Column */}
               <Card className="p-4">
@@ -1581,7 +1600,7 @@ export default function SocialAccountProfile() {
                     )}
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground italic">No followers yet</p>
+                  <p className="text-sm text-muted-foreground italic">{followSearchTerm ? "No matching followers" : "No followers yet"}</p>
                 )}
               </Card>
 
@@ -1636,7 +1655,7 @@ export default function SocialAccountProfile() {
                     )}
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground italic">Not following anyone yet</p>
+                  <p className="text-sm text-muted-foreground italic">{followSearchTerm ? "No matching accounts" : "Not following anyone yet"}</p>
                 )}
               </Card>
             </div>

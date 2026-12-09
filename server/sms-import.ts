@@ -8,6 +8,7 @@
  */
 import crypto from "crypto";
 import fs from "fs";
+import path from "path";
 import { cleanPhoneNumberForStorage } from "@shared/schema";
 import { unescapeXml } from "./xml-utils";
 
@@ -20,7 +21,26 @@ export interface ParsedSmsMessage {
   senderAddress: string | null;
   /** Null when the MMS carried only media */
   content: string | null;
-  hasMedia: boolean;
+  /** MMS attachments: every part that is not text or layout */
+  media: ParsedSmsMedia[];
+}
+
+export interface ParsedSmsMedia {
+  /** Content type as the phone recorded it, e.g. image/jpeg, application/pdf */
+  contentType: string;
+  /** File name from the part (cl/name/fn), when it has one */
+  fileName: string | null;
+  sizeBytes: number;
+  sha256: string;
+  /** Decoded file on disk; only set when the scanner was given a mediaDir */
+  filePath?: string;
+}
+
+export interface SmsScanOptions {
+  /** Decode attachments into this directory (one file per distinct content). Omitted: attachments are listed, not written. */
+  mediaDir?: string;
+  /** Write a message's attachments only when this returns true (e.g. inside an import date range) */
+  keepMediaFor?: (sentAt: Date) => boolean;
 }
 
 export interface ParsedSmsThread {
@@ -44,7 +64,9 @@ function attr(el: string, name: string): string {
   const m = el.match(re);
   if (!m) return "";
   const v = m[1] ?? m[2] ?? "";
-  return v === "null" ? "" : unescapeXml(v);
+  if (v === "" || v === "null") return "";
+  // Copy out: a substring would keep the whole element (base64 attachments included) in memory
+  return Buffer.from(unescapeXml(v), "utf8").toString("utf8");
 }
 
 function contactNameOf(el: string): string | null {
@@ -158,7 +180,7 @@ function processSmsElement(el: string, add: AddMessageFn): void {
     isOwner,
     senderAddress: isOwner ? null : address,
     content: body,
-    hasMedia: false,
+    media: [],
   });
 }
 
@@ -169,40 +191,79 @@ interface ParsedMmsFields {
   addrs: Array<{ addrType: string; address: string }>;
   tildeAddrs: string[];
   content: string | null;
-  hasMedia: boolean;
+  media: ParsedSmsMedia[];
   discoveredOwner: string | null;
 }
 
-function parseMmsFields(el: string): ParsedMmsFields | null {
+// PDU address types on <addr>: who sent it, who it went to, who was CC'd
+const ADDR_FROM = "137";
+const ADDR_TO = "151";
+
+/** Parts that are part of the message's layout or text, not attachments */
+const NON_ATTACHMENT_TYPES = new Set(["text/plain", "application/smil"]);
+
+/** Base64 attachment body, read without unescaping: base64 has no XML entities. */
+function partData(part: string): string {
+  const m = part.match(/\bdata="([^"]*)"/);
+  return m ? m[1] : "";
+}
+
+function partFileName(part: string): string | null {
+  for (const name of ["cl", "name", "fn"]) {
+    const v = path.basename(attr(part, name).replace(/\\/g, "/")).trim();
+    if (v && v !== "." && v !== "..") return v;
+  }
+  return null;
+}
+
+function parseMmsFields(el: string, options: SmsScanOptions): ParsedMmsFields | null {
   const date = attr(el, "date");
   if (!date) return null;
   const isOwner = attr(el, "msg_box") !== "1";
 
-  let discoveredOwner: string | null = null;
+  // Every <addr> is kept: on a sent message the recipients (TO) are the
+  // counterparts, on a received one TO is the owner. The owner's own number is
+  // dropped later in emitMms, once it is known.
   const addrs: Array<{ addrType: string; address: string }> = [];
   for (const a of extractSelfClosingTags(el, "addr")) {
-    const addrType = attr(a, "type");
     const address = cleanPhoneNumberForStorage(attr(a, "address"));
-    if (addrType === "151") {
-      if (!discoveredOwner && address) discoveredOwner = address;
-      continue;
-    }
-    if (address) addrs.push({ addrType, address });
+    if (address) addrs.push({ addrType: attr(a, "type"), address });
   }
+  // The owner is the sender of a sent message, or the sole recipient of a received one
+  const from = addrs.filter((a) => a.addrType === ADDR_FROM);
+  const to = addrs.filter((a) => a.addrType === ADDR_TO);
+  const discoveredOwner = isOwner
+    ? (from.length === 1 ? from[0].address : null)
+    : (to.length === 1 ? to[0].address : null);
 
   const tildeAddrs = addrs.length === 0
     ? attr(el, "address").split("~").map(cleanPhoneNumberForStorage).filter((a): a is string => Boolean(a))
     : [];
 
   const texts: string[] = [];
-  let hasMedia = false;
+  const media: ParsedSmsMedia[] = [];
+  const writeMedia = Boolean(options.mediaDir) && (options.keepMediaFor?.(new Date(parseInt(date))) ?? true);
   for (const part of extractSelfClosingTags(el, "part")) {
-    const ct = attr(part, "ct");
-    if (ct === "text/plain") texts.push(attr(part, "text"));
-    else if (/^(image|video|audio)\//.test(ct)) hasMedia = true;
+    const ct = attr(part, "ct").toLowerCase();
+    if (ct === "text/plain") {
+      texts.push(attr(part, "text"));
+      continue;
+    }
+    if (!ct || NON_ATTACHMENT_TYPES.has(ct)) continue;
+    const data = partData(part);
+    if (!data) continue;
+    const buffer = Buffer.from(data, "base64");
+    const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+    const item: ParsedSmsMedia = { contentType: ct, fileName: partFileName(part), sizeBytes: buffer.length, sha256 };
+    if (writeMedia) {
+      // Named by content, so the same picture forwarded twice is written once
+      item.filePath = path.join(options.mediaDir!, sha256);
+      if (!fs.existsSync(item.filePath)) fs.writeFileSync(item.filePath, buffer);
+    }
+    media.push(item);
   }
   const content = texts.join("\n").trim() || null;
-  if (!content && !hasMedia) return null;
+  if (!content && media.length === 0) return null;
 
   return {
     date,
@@ -211,7 +272,7 @@ function parseMmsFields(el: string): ParsedMmsFields | null {
     addrs,
     tildeAddrs,
     content,
-    hasMedia,
+    media,
     discoveredOwner,
   };
 }
@@ -221,7 +282,7 @@ function emitMms(fields: ParsedMmsFields, ownerPhone: string | null, add: AddMes
   const others: string[] = [];
   for (const { addrType, address } of fields.addrs) {
     if (address === ownerPhone) continue;
-    if (addrType === "137") from = address;
+    if (addrType === ADDR_FROM) from = address;
     others.push(address);
   }
   // Older exports have no <addrs>; the address attr is tilde-joined
@@ -239,11 +300,11 @@ function emitMms(fields: ParsedMmsFields, ownerPhone: string | null, add: AddMes
     isOwner: fields.isOwner,
     senderAddress: fields.isOwner ? null : from,
     content: fields.content,
-    hasMedia: fields.hasMedia,
+    media: fields.media,
   });
 }
 
-function createSmsBackupScanner() {
+function createSmsBackupScanner(options: SmsScanOptions = {}) {
   let ownerPhone: string | null = null;
   const { add, finalize } = createThreadAccumulator();
   const pendingMms: ParsedMmsFields[] = [];
@@ -311,7 +372,7 @@ function createSmsBackupScanner() {
           pos = idxMms;
           break;
         }
-        const fields = parseMmsFields(buffer.slice(idxMms, closeIdx));
+        const fields = parseMmsFields(buffer.slice(idxMms, closeIdx), options);
         if (fields) {
           if (fields.discoveredOwner && !ownerPhone) {
             ownerPhone = fields.discoveredOwner;
@@ -347,9 +408,11 @@ export function parseSmsBackup(xml: string): { threads: ParsedSmsThread[]; owner
  * backups never load into memory as a single string or block the event loop.
  */
 export async function parseSmsBackupStream(
-  filePath: string
+  filePath: string,
+  options: SmsScanOptions = {},
 ): Promise<{ threads: ParsedSmsThread[]; ownerPhone: string | null }> {
-  const scanner = createSmsBackupScanner();
+  if (options.mediaDir) await fs.promises.mkdir(options.mediaDir, { recursive: true });
+  const scanner = createSmsBackupScanner(options);
   const stream = fs.createReadStream(filePath, { encoding: "utf-8", highWaterMark: 256 * 1024 });
 
   for await (const chunk of stream) {

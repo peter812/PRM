@@ -11,7 +11,6 @@ import {
 import { db } from "../db";
 import { log } from "../vite";
 import { pollAlerts } from "./alerts";
-import { applyAnalysisCommit } from "./analysis/apply";
 import { applySnapshotRules } from "../social-account-history";
 import { applyFollowBatchCommit, applySocialAccountCommit, extractHintFromOps } from "./apply-account";
 import { isBlocked, isIdentityBlocked } from "./blocklist";
@@ -252,9 +251,6 @@ async function dispatchCommit(
       }
       break;
     }
-    case "analysis":
-      await applyAnalysisCommit(tx, c);
-      break;
     case "merge":
       await applyRemoteMerge(tx, c, prefetched.mergeIntoSnapshot);
       break;

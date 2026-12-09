@@ -397,14 +397,11 @@ async function validateAndSyncSchema(): Promise<void> {
         face_id_at: "TIMESTAMPTZ",
         ocr_at: "TIMESTAMPTZ",
         ocr_data: "JSONB",
-        // Centrifuge (docs/centrifuge.md)
-        centrifuge_analysis: "JSONB NOT NULL DEFAULT '{}'::jsonb",
         image_description_model: "TEXT",
         ocr_model: "TEXT",
         metadata_model: "TEXT",
       },
       faces: {
-        centrifuge_analysis_id: "TEXT",
         face_index: "INTEGER",
         model: "TEXT",
       },
@@ -417,9 +414,6 @@ async function validateAndSyncSchema(): Promise<void> {
         author_instance: "TEXT",
         author_nickname: "TEXT",
         origin: "TEXT NOT NULL DEFAULT 'local'",
-        is_analysis: "BOOLEAN NOT NULL DEFAULT FALSE",
-        analysis_kind: "TEXT",
-        analysis_model: "TEXT",
       },
       image_tasks: {
         logs: "TEXT", // PRM-Compute worker.py writes per-task log text here
@@ -469,6 +463,8 @@ async function validateAndSyncSchema(): Promise<void> {
         banned_actions: "TEXT[] NOT NULL DEFAULT '{}'",
         skip_stories: "BOOLEAN NOT NULL DEFAULT FALSE",
         is_starred: "BOOLEAN NOT NULL DEFAULT FALSE",
+        kadence: "JSONB",
+        kadence_generated_at: "TIMESTAMP",
         ai_summary: "JSONB",
         ai_summary_generated_at: "TIMESTAMP",
         ai_summary_invalidated: "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -917,21 +913,6 @@ async function validateAndSyncSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS account_merges_duplicate_id_idx ON account_merges (duplicate_id);
       CREATE INDEX IF NOT EXISTS account_merges_survivor_id_idx ON account_merges (survivor_id);
 
-      CREATE TABLE IF NOT EXISTS centrifuge_analysis_history (
-        id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
-        target TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        commit_hash TEXT NOT NULL CONSTRAINT centrifuge_analysis_history_commit_hash_unique UNIQUE,
-        based_on TEXT NOT NULL,
-        model TEXT NOT NULL,
-        author_instance TEXT,
-        author_nickname TEXT,
-        result JSONB NOT NULL,
-        accepted_at TIMESTAMP NOT NULL,
-        is_own BOOLEAN NOT NULL DEFAULT false
-      );
-      CREATE INDEX IF NOT EXISTS centrifuge_analysis_history_target_kind_idx ON centrifuge_analysis_history (target, kind);
-
       CREATE TABLE IF NOT EXISTS centrifuge_blocklist (
         id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
         centrifuge_id VARCHAR,
@@ -986,6 +967,17 @@ async function validateAndSyncSchema(): Promise<void> {
         nickname TEXT NOT NULL,
         updated_at TIMESTAMP NOT NULL DEFAULT now()
       );
+
+      -- Centrifuge no longer carries analysis; these held what it shared. Also clears the old numbered keys of
+      -- bootstrap steps 4-6 (analysis, backfill, follows) from before the steps were renumbered.
+      DROP TABLE IF EXISTS centrifuge_analysis_history;
+      ALTER TABLE IF EXISTS photos DROP COLUMN IF EXISTS centrifuge_analysis;
+      ALTER TABLE IF EXISTS faces DROP COLUMN IF EXISTS centrifuge_analysis_id;
+      ALTER TABLE IF EXISTS social_account_history
+        DROP COLUMN IF EXISTS is_analysis, DROP COLUMN IF EXISTS analysis_kind, DROP COLUMN IF EXISTS analysis_model;
+      DELETE FROM centrifuge_sync_state
+        WHERE key IN ('summaries_enabled', 'analysis_skipped_existing', 'analysis_open_claims', 'analysis_pushed')
+          OR key ~ '^bootstrap_step[4-6]_';
 
       CREATE UNIQUE INDEX IF NOT EXISTS social_accounts_centrifuge_id_idx ON social_accounts (centrifuge_id) WHERE centrifuge_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS social_accounts_merged_into_idx ON social_accounts (merged_into) WHERE merged_into IS NOT NULL;
@@ -1297,6 +1289,25 @@ async function validateAndSyncSchema(): Promise<void> {
       `);
       log("conversation_participants table created successfully");
     }
+
+    // Indexes declared in shared/schema.ts. Without the FK ones, cascading a
+    // conversation delete scans message_recipients once per message and times out.
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS conversations_last_message_at_idx ON conversations (last_message_at);
+      CREATE INDEX IF NOT EXISTS conversations_channel_type_idx ON conversations (channel_type);
+      CREATE INDEX IF NOT EXISTS conversations_social_account_id_idx ON conversations (social_account_id);
+      CREATE INDEX IF NOT EXISTS idx_conversations_metadata_gin ON conversations USING gin (metadata);
+      CREATE INDEX IF NOT EXISTS messages_conversation_sent_at_idx ON messages (conversation_id, sent_at);
+      CREATE INDEX IF NOT EXISTS messages_external_id_idx ON messages (external_id);
+      CREATE INDEX IF NOT EXISTS messages_sender_person_idx ON messages (sender_person_id);
+      CREATE INDEX IF NOT EXISTS messages_sender_social_idx ON messages (sender_social_account_id);
+      CREATE INDEX IF NOT EXISTS message_recipients_message_idx ON message_recipients (message_id);
+      CREATE INDEX IF NOT EXISTS message_recipients_person_idx ON message_recipients (person_id);
+      CREATE INDEX IF NOT EXISTS message_recipients_social_idx ON message_recipients (social_account_id);
+      CREATE INDEX IF NOT EXISTS conversation_participants_conv_idx ON conversation_participants (conversation_id);
+      CREATE INDEX IF NOT EXISTS conversation_participants_person_idx ON conversation_participants (person_id);
+      CREATE INDEX IF NOT EXISTS conversation_participants_social_idx ON conversation_participants (social_account_id);
+    `);
 
     await pool.query(`CREATE INDEX IF NOT EXISTS social_accounts_personface_uuid_idx ON social_accounts (personface_uuid)`);
 

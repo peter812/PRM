@@ -9,7 +9,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
-  AccountCommitsResponse,
   AccountMergesResponse,
   AccountSnapshot,
   HighlightsResponse,
@@ -122,30 +121,6 @@ export function useCentrifugeImages(id: string): UseQueryResult<ImagesResponse> 
   return useQuery<ImagesResponse>({
     queryKey: ["/api/centrifuge/accounts", id, "images"],
     enabled: !!id,
-  });
-}
-
-export function useCentrifugeCommits(
-  id: string,
-  includeAnalysis: boolean,
-): UseInfiniteQueryResult<InfiniteData<AccountCommitsResponse>> {
-  return useInfiniteQuery<AccountCommitsResponse>({
-    queryKey: ["/api/centrifuge/accounts", id, "commits", { includeAnalysis }],
-    initialPageParam: undefined as string | undefined,
-    enabled: !!id,
-    queryFn: async ({ pageParam }) => {
-      const params = new URLSearchParams();
-      params.set("includeAnalysis", String(includeAnalysis));
-      if (typeof pageParam === "string" && pageParam) {
-        params.set("cursor", pageParam);
-      }
-      const res = await apiRequest(
-        "GET",
-        `/api/centrifuge/accounts/${encodeURIComponent(id)}/commits?${params.toString()}`,
-      );
-      return res.json();
-    },
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 }
 

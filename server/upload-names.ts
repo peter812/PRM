@@ -2,7 +2,7 @@ import { nanoid } from "nanoid";
 
 // What every storage backend (local disk, S3, PRM-S3) accepts for the two kinds
 // of user-supplied files it writes. One place, so a fix lands in all three.
-const UPLOAD_KINDS: Record<UploadKind, { prefix: string; fallbackExt: string; extensions: Set<string>; mimeTypes: Set<string> }> = {
+const UPLOAD_KINDS: Record<CheckedKind, { prefix: string; fallbackExt: string; extensions: Set<string>; mimeTypes: Set<string> }> = {
   image: {
     prefix: "images",
     fallbackExt: "jpg",
@@ -26,7 +26,18 @@ const UPLOAD_KINDS: Record<UploadKind, { prefix: string; fallbackExt: string; ex
   },
 };
 
-export type UploadKind = "image" | "media";
+/**
+ * Any other attachment (PDF, contact card, RAW photo…), kept for download only:
+ * it is served as an attachment, never rendered, so its bytes are not checked.
+ * Types a browser would run if opened directly are still refused.
+ */
+const FILE_PREFIX = "files";
+const FILE_MIME_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/;
+const FILE_BLOCKED_MIME_RE = /html|xml|javascript|ecmascript|svg/;
+
+export type UploadKind = "image" | "media" | "file";
+/** Kinds whose type and bytes are checked before they are stored */
+type CheckedKind = Exclude<UploadKind, "file">;
 
 export type ImageCategory = "generic" | "profile" | "post" | "story";
 
@@ -39,7 +50,7 @@ const CATEGORY_PREFIXES: Record<ImageCategory, string> = {
 
 const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"]);
 
-function detectMagicMimeTypes(kind: UploadKind, buffer: Buffer): readonly string[] | null {
+function detectMagicMimeTypes(kind: CheckedKind, buffer: Buffer): readonly string[] | null {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) return null;
 
   if (kind === "image") {
@@ -126,23 +137,32 @@ function detectMagicMimeTypes(kind: UploadKind, buffer: Buffer): readonly string
  * Checks whether `buffer` starts with magic bytes matching an allowed format
  * for `kind`, preventing spoofed MIME types or extensions from bypassing upload checks.
  */
-export function hasValidMagicBytes(kind: UploadKind, buffer: Buffer): boolean {
+export function hasValidMagicBytes(kind: CheckedKind, buffer: Buffer): boolean {
   return detectMagicMimeTypes(kind, buffer) !== null;
 }
 
-export function isSafeUploadExtension(kind: UploadKind, ext: string): boolean {
+export function isSafeUploadExtension(kind: CheckedKind, ext: string): boolean {
   return UPLOAD_KINDS[kind].extensions.has(ext.toLowerCase());
 }
 
 /**
  * Validates the MIME type (and magic bytes when `buffer` is supplied) and mints
  * a fresh file name with a safe extension.
- * `key` is that name under the kind's bucket prefix (images/… or media/…).
+ * `key` is that name under the kind's bucket prefix (images/…, media/… or files/…).
  * Throws on a MIME type or file signature we do not accept.
  */
 export function newUploadName(kind: UploadKind, originalFilename: string, mimeType: string, category?: ImageCategory, buffer?: Buffer): { fileName: string; key: string } {
-  const spec = UPLOAD_KINDS[kind];
   const normalizedMime = mimeType.toLowerCase();
+  if (kind === "file") {
+    if (!FILE_MIME_RE.test(normalizedMime) || FILE_BLOCKED_MIME_RE.test(normalizedMime)) {
+      throw new Error(`Invalid or unsafe file MIME type`);
+    }
+    const ext = originalFilename.includes(".") ? originalFilename.split(".").pop()!.toLowerCase() : "";
+    const safeExt = /^[a-z0-9]{1,10}$/.test(ext) && !/^(x?html?|svgz?|xml|m?js)$/.test(ext);
+    const fileName = `${nanoid()}.${safeExt ? ext : "bin"}`;
+    return { fileName, key: `${FILE_PREFIX}/${fileName}` };
+  }
+  const spec = UPLOAD_KINDS[kind];
   if (!spec.mimeTypes.has(normalizedMime)) {
     throw new Error(`Invalid or unsafe ${kind} MIME type`);
   }
