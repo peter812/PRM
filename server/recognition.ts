@@ -80,6 +80,24 @@ export async function getComputeConnection(): Promise<{ apiUrl: string; apiKey: 
   return { apiUrl: apiUrl.replace(/\/+$/, ""), apiKey };
 }
 
+/**
+ * Append an image to a compute form. Compute can't read GIFs, so a GIF (by its
+ * bytes, not its declared type) is sent as its first frame in PNG.
+ */
+export async function appendComputeImage(form: FormData, buffer: Buffer, mimeType: string, fileName: string): Promise<void> {
+  const name = fileName || "image.jpg";
+  if (buffer.subarray(0, 4).toString("ascii") === "GIF8") {
+    const png = await sharp(buffer, { pages: 1 }).png().toBuffer();
+    form.append("image", new Blob([png], { type: "image/png" }), `${path.parse(name).name}.png`);
+  } else {
+    form.append("image", new Blob([buffer], { type: mimeType || "image/jpeg" }), name);
+  }
+}
+
+/** Compute fetches a presigned URL itself, so a GIF has to be uploaded (and converted) instead. */
+const isGifPhoto = (photo: Photo) =>
+  /\.gif$/i.test(photo.location) || (photo.ogMetadata as { contentType?: string } | null)?.contentType === "image/gif";
+
 /** `body` is sent as multipart when FormData, as JSON when a plain object. */
 export async function computeFetch(pathname: string, body: FormData | object | undefined, timeoutMs: number, method = "POST"): Promise<Response> {
   const conn = await getComputeConnection();
@@ -150,10 +168,10 @@ export async function runFaceRecognition(photoId: string, { viaUrl = false }: { 
   const [photo] = await db.select().from(photos).where(eq(photos.id, photoId));
   if (!photo) throw new Error("Photo not found.");
 
-  const imageUrl = viaUrl ? await getComputeImageUrl(photo.location) : null;
+  const imageUrl = viaUrl && !isGifPhoto(photo) ? await getComputeImageUrl(photo.location) : null;
   const fetched = imageUrl ? null : await fetchImageBuffer(photo.location);
   const form = new FormData();
-  if (fetched) form.append("image", new Blob([fetched.buffer], { type: fetched.mimeType }), path.basename(photo.location) || "image.jpg");
+  if (fetched) await appendComputeImage(form, fetched.buffer, fetched.mimeType, path.basename(photo.location));
   else form.append("image_url", imageUrl!);
   form.append("photo_id", photo.id);
   form.append("max_faces", "100");
@@ -255,7 +273,7 @@ export async function addDrawnFace(photoId: string, box: FaceBox): Promise<strin
 
   const fetched = await fetchImageBuffer(photo.location);
   const form = new FormData();
-  form.append("image", new Blob([fetched.buffer], { type: fetched.mimeType }), path.basename(photo.location) || "image.jpg");
+  await appendComputeImage(form, fetched.buffer, fetched.mimeType, path.basename(photo.location));
   form.append("photo_id", photo.id);
   for (const k of ["x", "y", "w", "h"] as const) form.append(k, String(Math.round(box[k])));
 
@@ -1125,7 +1143,7 @@ async function postOcr(form: FormData, opts: OcrOptions): Promise<any> {
 /** OCR on raw bytes. With `photo_id`, compute writes photos.ocr_data / ocr_at itself. */
 export async function runOcrOnBuffer(buffer: Buffer, mimeType: string, fileName: string, opts: OcrOptions): Promise<any> {
   const form = new FormData();
-  form.append("image", new Blob([buffer], { type: mimeType || "image/jpeg" }), fileName || "image.jpg");
+  await appendComputeImage(form, buffer, mimeType, fileName);
   return postOcr(form, opts);
 }
 
@@ -1133,7 +1151,7 @@ export async function runOcrOnBuffer(buffer: Buffer, mimeType: string, fileName:
 export async function runOcr(photoId: string, { viaUrl = false, ...opts }: Omit<OcrOptions, "photo_id"> & { viaUrl?: boolean } = {}): Promise<any> {
   const [photo] = await db.select().from(photos).where(eq(photos.id, photoId));
   if (!photo) throw new Error("Photo not found.");
-  const imageUrl = viaUrl ? await getComputeImageUrl(photo.location) : null;
+  const imageUrl = viaUrl && !isGifPhoto(photo) ? await getComputeImageUrl(photo.location) : null;
   if (imageUrl) {
     const form = new FormData();
     form.append("image_url", imageUrl);

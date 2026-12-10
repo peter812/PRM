@@ -87,5 +87,23 @@ export type GroupsFacesStats = {
   photosWithFaces: number;
 };
 
+/** Posts and stories per month by the date they were posted (created date when unknown). */
+export type PostingHabitsStats = {
+  postsPerMonth: MonthCount[]; // everything but stories (posts, reels, …)
+  storiesPerMonth: MonthCount[];
+};
+
+/** Posts by kind; "other" is any post type that is not a plain post, video or carousel. */
+export type DeletedPostCounts = { posts: number; videos: number; carousels: number; other: number; total: number };
+
+export type DeletedPostsAccount = DeletedPostCounts & { id: string; username: string };
+
+/** Posts a posts check marked deleted this calendar year (and that are still deleted). */
+export type DeletedPostsStats = {
+  year: number;
+  counts: DeletedPostCounts;
+  topAccounts: DeletedPostsAccount[];
+};
+
 /** One Instagram run that reached Instagram; the client buckets them by local day. */
 export type InstagramRun = { kind: "stories" | "tracking"; startedAt: string };

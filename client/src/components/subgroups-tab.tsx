@@ -44,6 +44,7 @@ import { useToast } from "@/hooks/use-toast";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import type { SubGroup, Person } from "@shared/schema";
 import { SubGroupDialog } from "@/components/subgroup-dialog";
+import { PersonDialog } from "@/components/person-dialog";
 
 interface SubGroupsTabProps {
   groupId: string;
@@ -687,6 +688,8 @@ function AddSubGroupMembersModal({
   const [selected, setSelected] = useState<Map<string, PickerPerson>>(new Map());
   const [searchQuery, setSearchQuery] = useState("");
   const [alwaysShowExternal, setAlwaysShowExternal] = useState(false);
+  // Held in state so PersonDialog's prefill is referentially stable while it is open
+  const [newPerson, setNewPerson] = useState<{ firstName: string; lastName: string } | null>(null);
   const debouncedQuery = useDebounce(searchQuery.trim(), 250);
 
   const groupIdSet = useMemo(() => new Set(parentGroupMemberIds), [parentGroupMemberIds]);
@@ -834,15 +837,32 @@ function AddSubGroupMembersModal({
             )}
             {externalPeople.map((person) => renderRow(person, true))}
             {nothingShown && (
-              <p className="text-sm text-muted-foreground text-center py-8">
-                {searchPending
-                  ? "Searching all people..."
-                  : searchQuery
-                    ? `No people found matching "${searchQuery}"`
-                    : availablePeople.length === 0
-                      ? "Search to add people from outside this group"
-                      : null}
-              </p>
+              <div className="flex flex-col items-center gap-3 py-8">
+                <p className="text-sm text-muted-foreground text-center">
+                  {searchPending
+                    ? "Searching all people..."
+                    : searchQuery
+                      ? `No people found matching "${searchQuery}"`
+                      : availablePeople.length === 0
+                        ? "Search to add people from outside this group"
+                        : null}
+                </p>
+                {searchQuery.trim() && !searchPending && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const [firstName = "", ...rest] = searchQuery.trim().split(/\s+/);
+                      setNewPerson({ firstName, lastName: rest.join(" ") });
+                    }}
+                    data-testid="button-add-subgroup-modal-create-person"
+                  >
+                    <Plus className="h-4 w-4 mr-1.5" />
+                    Create new person
+                  </Button>
+                )}
+              </div>
             )}
           </div>
         </ScrollArea>
@@ -870,6 +890,17 @@ function AddSubGroupMembersModal({
           </Button>
         </div>
       </DialogContent>
+
+      <PersonDialog
+        open={newPerson !== null}
+        onOpenChange={(isOpen) => !isOpen && setNewPerson(null)}
+        initialValues={newPerson ?? undefined}
+        onPersonCreated={(person) => {
+          setSelected((prev) => new Map(prev).set(person.id, person));
+          // Refresh the search so the new person shows up (selected) under the current query.
+          queryClient.invalidateQueries({ queryKey: ["/api/people/search"] });
+        }}
+      />
     </Dialog>
   );
 }

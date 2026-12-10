@@ -5,7 +5,7 @@
 import type { Express, Request, Response } from "express";
 import { and, gte, inArray, lt, sql, type SQL } from "drizzle-orm";
 import { storyScrapeRuns } from "@shared/schema";
-import type { StatsOverview, PeopleStats, MessagesStats, GroupsFacesStats, SummariesStats, MonthCount, LabelCount, TopContact, LargestGroup, TopStoryAccount, InstagramRun } from "@shared/stats";
+import type { StatsOverview, PeopleStats, MessagesStats, GroupsFacesStats, SummariesStats, MonthCount, LabelCount, TopContact, LargestGroup, TopStoryAccount, InstagramRun, PostingHabitsStats, DeletedPostCounts, DeletedPostsAccount, DeletedPostsStats } from "@shared/stats";
 import { db } from "../db";
 import { requireAuth } from "../auth";
 import { storage } from "../storage";
@@ -263,6 +263,51 @@ export function registerRoutes(app: Express) {
       storiesPerMonth,
       topStoryAccounts,
     };
+  });
+
+  // GET /api/stats/posting-habits — posts and stories per month, by the date each was posted
+  statsRoute(app, "/api/stats/posting-habits", "posting habits", async (): Promise<PostingHabitsStats> => {
+    const counts = await rows<MonthCount & { story: boolean }>(sql`
+      select to_char(coalesce(posted_at, created_at), 'YYYY-MM') as "month", post_type = 'story' as "story", count(*)::int as "count"
+      from social_account_posts
+      group by 1, 2 order by 1
+    `);
+    return {
+      postsPerMonth: counts.filter((c) => !c.story).map(({ month, count }) => ({ month, count })),
+      storiesPerMonth: counts.filter((c) => c.story).map(({ month, count }) => ({ month, count })),
+    };
+  });
+
+  // GET /api/stats/deleted-posts — posts, videos and carousels marked deleted this year, and who deleted the most.
+  // The deletion date comes from the posts-check journal entry that flagged each post; a post shown again
+  // since (is_deleted false) does not count.
+  statsRoute(app, "/api/stats/deleted-posts", "deleted posts", async (): Promise<DeletedPostsStats> => {
+    const gone = sql`
+      with gone as (
+        select distinct jsonb_array_elements_text(delta->'postsDeleted') as id
+        from social_account_history
+        where posts_deleted > 0 and detected_at >= date_trunc('year', now())
+      )
+      select p.social_account_id, p.post_type
+      from gone join social_account_posts p on p.id = gone.id
+      where p.is_deleted
+    `;
+    const counts = sql`
+      count(*) filter (where post_type = 'post')::int as "posts",
+      count(*) filter (where post_type = 'video')::int as "videos",
+      count(*) filter (where post_type = 'carousel')::int as "carousels",
+      count(*) filter (where post_type not in ('post', 'video', 'carousel'))::int as "other",
+      count(*)::int as "total"
+    `;
+    const [totals, topAccounts] = await Promise.all([
+      one<DeletedPostCounts>(sql`select ${counts} from (${gone}) d`),
+      rows<DeletedPostsAccount>(sql`
+        select a.id, a.username, ${counts}
+        from (${gone}) d join social_accounts a on a.id = d.social_account_id
+        group by a.id, a.username order by count(*) desc, a.username limit 25
+      `),
+    ]);
+    return { year: new Date().getFullYear(), counts: totals, topAccounts };
   });
 
   // GET /api/stats/instagram-runs?from=ISO&to=ISO — story and account (tracking) runs that ran, for the calendar.

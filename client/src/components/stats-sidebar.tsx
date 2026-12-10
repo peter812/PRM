@@ -1,5 +1,5 @@
 import { Link, useLocation } from "wouter";
-import { ArrowLeft, LayoutDashboard, Users, MessagesSquare, ScanFace, Sparkles, CalendarDays } from "lucide-react";
+import { ArrowLeft, LayoutDashboard, Users, MessagesSquare, ScanFace, Sparkles, CalendarDays, TrendingUp, Trash2 } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -17,6 +17,8 @@ const statsMenuItems = [
   { title: "Messages & Notes", url: "/stats/messages", icon: MessagesSquare },
   { title: "Groups & Faces", url: "/stats/groups-faces", icon: ScanFace },
   { title: "Summaries & Stories", url: "/stats/summaries", icon: Sparkles },
+  { title: "Posting Habits", url: "/stats/posting-habits", icon: TrendingUp },
+  { title: "Deleted Posts", url: "/stats/deleted-posts", icon: Trash2 },
   { title: "Instagram Runs", url: "/stats/instagram-runs", icon: CalendarDays },
 ];
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "wouter";
 import {
@@ -20,6 +20,48 @@ import { formatDurationMs } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import type { ImageTask, ImageTaskGroup } from "@shared/schema";
 import { imageDetailHref } from "@/lib/image-link";
+
+/** Single-line text that scrolls back and forth when it doesn't fit its container. */
+function ScrollingText({ text, className }: { text: string; className?: string }) {
+  const outerRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return;
+    let anim: Animation | null = null;
+    const update = () => {
+      anim?.cancel();
+      anim = null;
+      const overflow = inner.scrollWidth - outer.clientWidth;
+      if (overflow <= 0) return;
+      const travelMs = Math.max(2000, overflow * 25); // ~40px/s
+      const pauseMs = 1500;
+      const total = 2 * pauseMs + 2 * travelMs;
+      anim = inner.animate(
+        [
+          { transform: "translateX(0)", offset: 0 },
+          { transform: "translateX(0)", offset: pauseMs / total },
+          { transform: `translateX(-${overflow}px)`, offset: (pauseMs + travelMs) / total },
+          { transform: `translateX(-${overflow}px)`, offset: (2 * pauseMs + travelMs) / total },
+          { transform: "translateX(0)", offset: 1 },
+        ],
+        { duration: total, iterations: Infinity, easing: "linear" },
+      );
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(outer);
+    return () => { ro.disconnect(); anim?.cancel(); };
+  }, [text]);
+
+  return (
+    <div ref={outerRef} className="overflow-hidden max-w-xs" title={text}>
+      <span ref={innerRef} className={`inline-block whitespace-nowrap ${className ?? ""}`}>{text}</span>
+    </div>
+  );
+}
 
 interface ImageTaskGroupModalProps {
   groupId: string | null;
@@ -316,15 +358,16 @@ export function ImageTaskGroupModal({ groupId, open, onOpenChange }: ImageTaskGr
                           ? "Running…"
                           : "—"}
                       </TableCell>
-                      <TableCell className="text-xs max-w-xs truncate">
+                      <TableCell className="text-xs max-w-xs">
                         {task.status === "failed" ? (
-                          <span className="text-destructive font-mono text-xs">{task.result || "Task failed"}</span>
+                          <ScrollingText text={task.result || "Task failed"} className="text-destructive font-mono text-xs" />
                         ) : typeof result === "object" && result !== null ? (
-                          <span className="text-muted-foreground font-mono text-[11px] truncate block">
-                            {result.skipped ? `Skipped: ${result.reason || ""}` : result.facesDetected !== undefined ? `${result.facesDetected} face(s) found` : JSON.stringify(result)}
-                          </span>
+                          <ScrollingText
+                            text={result.skipped ? `Skipped: ${result.reason || ""}` : result.facesDetected !== undefined ? `${result.facesDetected} face(s) found` : JSON.stringify(result)}
+                            className="text-muted-foreground font-mono text-[11px]"
+                          />
                         ) : (
-                          <span className="text-muted-foreground font-mono text-xs">{task.result || "—"}</span>
+                          <ScrollingText text={task.result || "—"} className="text-muted-foreground font-mono text-xs" />
                         )}
                       </TableCell>
                       <TableCell className="text-right">

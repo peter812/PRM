@@ -8,7 +8,7 @@
 import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import { faces, people, referenceRecords, type ReferenceLocation, type ReferenceRecord } from "@shared/schema";
-import { computeFetch, getComputeConnection } from "./recognition";
+import { appendComputeImage, computeFetch, getComputeConnection } from "./recognition";
 import type { FaceBox } from "./faces";
 
 async function computeJson<T>(pathname: string, body: FormData | object, timeoutMs: number, label: string): Promise<T> {
@@ -17,9 +17,9 @@ async function computeJson<T>(pathname: string, body: FormData | object, timeout
   return (await response.json()) as T;
 }
 
-const imageForm = (image: Buffer, mimeType: string, fileName: string) => {
+const imageForm = async (image: Buffer, mimeType: string, fileName: string) => {
   const form = new FormData();
-  form.append("image", new Blob([image], { type: mimeType }), fileName || "image.jpg");
+  await appendComputeImage(form, image, mimeType, fileName);
   return form;
 };
 
@@ -29,7 +29,7 @@ export type DetectedReference = { referenceUuid: string; box: FaceBox; cropUrl: 
 
 /** `dryRun` stores nothing in compute; crops come back as data URLs. */
 export async function detectReferences(image: Buffer, mimeType: string, fileName: string, dryRun = false): Promise<DetectedReference[]> {
-  const form = imageForm(image, mimeType, fileName);
+  const form = await imageForm(image, mimeType, fileName);
   form.append("max_faces", "500");
   if (dryRun) form.append("dry_run", "true");
   const data = await computeJson<{ faces: { reference_uuid: string; box: FaceBox; crop_url: string }[] }>(
@@ -93,7 +93,7 @@ export type ReferenceSearchProbe =
 
 export async function searchReferences(probe: ReferenceSearchProbe): Promise<{ probeFaces: number; matches: ReferenceMatch[] }> {
   let form: FormData;
-  if ("image" in probe) form = imageForm(probe.image, probe.mimeType, probe.fileName);
+  if ("image" in probe) form = await imageForm(probe.image, probe.mimeType, probe.fileName);
   else {
     form = new FormData();
     if ("referenceId" in probe) form.append("reference_uuid", probe.referenceId);
